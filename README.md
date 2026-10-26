@@ -88,6 +88,8 @@ dist/ra-ui.jar                           # 调试用；已内嵌进 agent
 
 ### 2. 部署 agent 到手机
 
+推荐通过 Magisk / KernelSU 模块部署，实现开机完成后以 root 启动。当前 `192.168.43.155`（KernelSU）与 `192.168.43.27`（Magisk）均使用 `/data/adb/modules/remoteAndroid`；模块文件、复制步骤及验证结果见 [部署记录](docs/deployment.md)。以下为手动部署方式。
+
 任意方式把 `dist/remote-android-agent-arm64` 放到手机的 `/data/local/tmp/remote-android-agent`，然后以 root 启动：
 
 ```sh
@@ -343,7 +345,7 @@ remote-android-proxy [--remote IPv4:PORT] [--timeout-ms 310000]
 | 中文输入失败 | 检查 sidecar 日志；确认没有其他自动化工具占用无障碍 |
 | 截图全黑 | 目标窗口设置了 `FLAG_SECURE`（银行/隐私页面），属系统限制 |
 | `ui_click` 点不到 | 先用 `ui_dump` 看 bounds/center；Compose/WebView 可用坐标点击 |
-| 设备重启后连不上 | agent 不会自动开机启动，需要 KernelSU/Magisk 的 service.d 或 Termux:Boot 脚本 |
+| 设备重启后连不上 | 模块部署时检查模块是否启用及 agent 日志；手动部署需自行配置开机启动，见 [部署记录](docs/deployment.md) |
 
 查看 sidecar 进程和日志：
 
@@ -404,7 +406,7 @@ vendor/               旧 Linux/proot 工具链（Windows 不使用；不入库�
 - 不支持多点触控/双指缩放（可基于 `UiAutomation.dispatchGesture` 扩展）。
 - 剪贴板读写、通知列表解析、IME 切换、录屏/实时视频流尚未实现。
 - Android 9/10 未在真机验证（API 使用均 >= 21；欢迎反馈）；截图始终走 `screencap`，不依赖 API 30 的 `UiAutomation.takeScreenshot`。
-- agent 无自更新、无开机自启；通过上传新二进制 + 重启进程升级。
+- agent 无自更新；开机自启由 Magisk / KernelSU 模块的 `service.sh` 提供，手动部署需自行配置。通过上传新二进制 + 重启进程升级。
 - 部分厂商 ROM 的 `dumpsys` 输出格式不同，`screen_info`/`current_app` 的解析做了容错但可能缺字段；可用 `sh_exec` 兜底。
 
 ## 🙏 致谢

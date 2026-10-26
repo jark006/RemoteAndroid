@@ -30,7 +30,8 @@ MCP client (Claude/Codex/DSH)
 - Windows proxy：`dist/remote-android-proxy-windows-x86_64.exe`。连接手机可使用手机 IP 或 `adb forward tcp:18022 tcp:18022`。
 - 旧真机验证环境：Redmi K50（matisse），Android 14 / SDK 34，arm64，1440x3200，KernelSU root。旧 `/root/RemoteAndroid` proot 路径及 DSH/Codex 配置仅为历史信息，不能当成本机已配置或手机已连接。
 - RemoteAndroid 默认端口：agent `18022`，Java sidecar `18023`。
-- agent 当前部署路径：`/data/local/tmp/remote-android-agent`。
+- 当前真机部署（2026-10-26）：`192.168.43.155` 使用 KernelSU，`192.168.43.27` 使用 Magisk；均通过模块 `/data/adb/modules/remoteAndroid` 部署，实际 agent 路径为 `/data/adb/modules/remoteAndroid/remote-android-agent`，监听 `0.0.0.0:18022`。部署方式、备份与验证记录见 `docs/deployment.md`；IP 可能随网络变化。
+- `/data/local/tmp/remote-android-agent` 是手动部署路径；`.27` 的旧文件保留用于回退，当前进程已切换为模块中的 agent。
 - 日志：
   - `/data/local/tmp/ra-agent.log`（开发时手动启动）
   - `/data/local/tmp/remote-android-ui.log`（sidecar）
@@ -170,7 +171,7 @@ python3 scripts/shot.py 540 /tmp/shot.jpg   # 保存截图后用 read_image 看
    ```
 3. sidecar 每个 agent 进程启动时生成新 token；旧 sidecar token 不匹配，agent 会杀掉重启。不要手动用固定 token 启动后不管，否则新 agent 首次 UI 调用会先清理它。
 4. `uiautomator dump` 在动态页面可能 10–20 s，并会与常驻 sidecar 抢 UiAutomation；它只是 fallback。看到 `source: "uiautomator"` 且 `dump_ms` 很大，先修 sidecar。
-5. agent 没有开机自启；重启手机后需要重新启动。
+5. agent 二进制本身没有开机自启；已安装的 Magisk / KernelSU 模块通过 `service.sh` 等待开机完成后启动。两台当前设备已安装模块，但尚未通过重启实测自启；手动部署到 `/data/local/tmp` 的实例仍需自行启动。模块无崩溃自动重启功能。
 6. `screen_capture` 走 `screencap`；`FLAG_SECURE` 窗口会黑屏，这是系统限制。
 7. `input text` 只支持 ASCII；Unicode 必须走 sidecar。sidecar 不可用时 `ui_set_text` 对非 ASCII 会返回 `unsupported`。
 8. `screen_info` 用 `dumpsys` 文本解析；MIUI 字段与 AOSP 有差异，缺字段时可用 `sh_exec` 兜底。
@@ -192,6 +193,15 @@ python3 scripts/shot.py 540 /tmp/shot.jpg   # 保存截图后用 read_image 看
 6. 工具返回值尽量 JSON 化；大文本/图片走特殊 result 处理（参考 `screen_capture`、`read_text`）。
 
 ## 8. 当前验证状态（2026-10-26）
+
+### 真机模块部署（本次）
+
+- 通过 RemoteAndroid 核实 `.155` 的 KernelSU 模块，并将完整模块复制至 `.27`（Sony Xperia XZ2 Premium，Android 15 / SDK 35，Magisk 31.1）。
+- 模块文件 SHA-256 全部一致；`.27` 当前 agent 从模块目录以 root 运行，PID 30984；重复执行 `service.sh` 未产生新进程。
+- `.27` MCP 冒烟中的设备信息、屏幕信息、应用列表、设置读取、UI 树、UI 查找、logcat 通过；另行临时唤醒后截图成功并已查看，随后恢复熄屏。UI 树来源 `uiautomation`，后续抓取约 16 ms。
+- 未重启手机，开机自启未实测；未执行完整交互回归。本次未修改或重建 Rust / Java 源码。详情见 `docs/deployment.md`。
+
+### Windows 开发环境迁移（此前）
 
 - Windows 本机 `buildAll.ps1 -Check` 通过：sidecar、Android arm64 agent、Windows x64 proxy 均已构建，产物在 `dist/`。
 - 使用 Rust 1.98.1、NDK `29.0.14206865`、SDK Platform 36、Build-Tools 37.0.0 和 Android Studio JDK 21；agent 的 ELF 元数据确认 AArch64、API 28、NDK r29。
