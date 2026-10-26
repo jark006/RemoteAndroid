@@ -1,0 +1,206 @@
+# RemoteAndroid — Agent 工作说明
+
+本文件写给后续在这个工作区继续开发的 AI/人类。先读本文件，再读 `README.md`。
+
+## 1. 项目是什么
+
+RemoteAndroid 是一套 **专门控制 Android 手机** 的 MCP 工具链：
+
+```
+MCP client (Claude/Codex/DSH)
+  → remote-android-proxy   (PC / proot，stdio MCP)
+  → remote-android-agent   (Android 9+ arm64，Rust + NDK)
+  → UiAutomation sidecar   (app_process + ra-ui.jar，127.0.0.1:18023)
+```
+
+- 协议：RemoteOps v3 框架改写而来，magic `RAND`，协议版本 1，HMAC-SHA256 帧认证 + 序号防重放，可选 PSK。
+- agent 以 root（KernelSU/Magisk）或 shell 运行；root 时能力最全。
+- proxy 与本机同平台；当前为 Windows x64，proxy 构建为 `x86_64-pc-windows-msvc` 的 `.exe`。原 Linux/proot 构建入口保留。
+- agent 构建为 `aarch64-linux-android`（NDK API 28，Android 9+）。
+- 当前 MCP 工具 64 个；`screen_capture` 会返回 MCP `image`，其余返回文本/JSON。
+
+## 2. 当前环境（重要）
+
+- 开发机：Windows x64，PowerShell；工作目录 `D:\workSpace\Github\RemoteAndroid`。
+- 参考项目：`D:\workSpace\Github\RemoteOps`；本项目复用其协议/工程结构，但 Android 构建使用 NDK。
+- Rust：本机 rustup / Cargo，host 为 `x86_64-pc-windows-msvc`；Android target 为 `aarch64-linux-android`。
+- 本机 Android SDK：`D:\AndroidSDK`；NDK `29.0.14206865`，Platform `android-36`，Build-Tools `37.0.0`。
+- JDK：优先使用 Android Studio 自带的 `C:\Program Files\Android\Android Studio\jbr`（JDK 21），避免 PATH 中 JDK 26 与旧 Java release 目标的兼容问题。
+- 路径配置：`toolchain.local.json`（gitignore），示例为 `toolchain.local.example.json`；环境变量优先。
+- Windows proxy：`dist/remote-android-proxy-windows-x86_64.exe`。连接手机可使用手机 IP 或 `adb forward tcp:18022 tcp:18022`。
+- 旧真机验证环境：Redmi K50（matisse），Android 14 / SDK 34，arm64，1440x3200，KernelSU root。旧 `/root/RemoteAndroid` proot 路径及 DSH/Codex 配置仅为历史信息，不能当成本机已配置或手机已连接。
+- RemoteAndroid 默认端口：agent `18022`，Java sidecar `18023`。
+- agent 当前部署路径：`/data/local/tmp/remote-android-agent`。
+- 日志：
+  - `/data/local/tmp/ra-agent.log`（开发时手动启动）
+  - `/data/local/tmp/remote-android-ui.log`（sidecar）
+- 不要在没有确认的情况下 `reboot`、`shutdown`、`pm uninstall`、`pm clear`、改系统分区。
+
+## 3. 目录
+
+```
+crates/protocol/        帧协议 + 上传/下载消息（约 1000 行）
+crates/agent/
+  src/lib.rs            operation dispatch + 参数结构
+  src/service.rs        TCP 监听、连接接管、上传下载、已认证请求
+  src/info.rs           agent_info / 能力 / 运行时实例
+  src/main.rs           CLI
+  src/android/
+    exec.rs             /system/bin 命令执行封装（超时、输出上限）
+    device.rs           device_info / getprop / 电池 / 内存 / 存储 / 网络
+    screen.rs           screen_info / screen_capture（screencap + image resize/JPEG）
+    ui.rs               UI 树解析、selector、find/click/text/scroll/press/global、缓存
+    ui_helper.rs        常驻 UiAutomation sidecar 的启动/认证/命令封装（内嵌 jar）
+    apps.rs             app 列表/信息/启动/停止/安装/卸载/URL
+    settings.rs         settings get/put/list
+    logcat.rs           logcat 读取/清理
+    system.rs           电源、音量
+  src/tools/            从 RemoteOps 复用并适配 Android：files/file_ops/command/jobs/process/timefmt
+crates/proxy/
+  src/mcp.rs            MCP 工具定义 + 调用分发
+  src/client.rs         认证连接、探活、上传下载、reboot/wait
+  src/main.rs           stdio 循环 + 参数
+ui-helper/
+  src/com/remoteandroid/UiServer.java   Java sidecar（app_process 直接运行）
+buildAll.ps1            Windows 一键构建入口
+scripts/                本机工具链发现、PowerShell / Linux 构建、部署与冒烟脚本
+assets/ra-ui.jar        构建产物，被 agent include_bytes! 内嵌
+toolchain.local.json    本机 SDK/NDK/JDK 路径（gitignore）
+vendor/                 旧 Linux/proot 工具链（Windows 不使用；gitignore）
+```
+
+## 4. 构建
+
+```powershell
+cd D:\workSpace\Github\RemoteAndroid
+.\buildAll.ps1                 # sidecar + Android agent + Windows proxy → dist/
+.\buildAll.ps1 -Check          # 构建 + workspace 测试/检查 + Android 交叉检查
+```
+
+单独构建：
+
+```powershell
+.\scripts\setup-toolchain.ps1  # 配置当前 PowerShell 进程，必要时安装 Android Rust target
+.\scripts\build-ui-helper.ps1
+cargo build --release --target aarch64-linux-android -p remote-android-agent
+cargo build --release -p remote-android-proxy
+```
+
+工具链要点：
+
+- Windows 使用本机 NDK `clang.exe --target=aarch64-linux-android28`，由 `scripts/setup-toolchain.ps1` 设置 Cargo linker、rustflags、AR；不要把个人绝对路径写入 `.cargo/config.toml`。
+- PowerShell 流程复用 SDK Platform 的 `android.jar` 和 Build-Tools 的 `lib/d8.jar`，不会下载 `vendor/` 或修改系统/用户环境变量。
+- `.cargo/config.toml` 的 `check-android` alias 用于交叉检查；先运行 setup 脚本。
+- 旧 Linux/proot 流程仍为 `scripts/setup-toolchain.sh` / `scripts/build.sh`；arm64 Linux 必须用 `scripts/android-clang.sh` 的宿主 clang + NDK sysroot，不能运行官方 x86_64 NDK clang。
+- `assets/ra-ui.jar` 必须存在才能 `cargo build`（`include_bytes!`）。先跑本平台的 `build-ui-helper` 脚本。
+- 改 Java sidecar 后必须重建 jar，再重建 agent，否则内嵌的是旧 jar。
+
+## 5. 部署 / 重启 / 测试
+
+当前开发机可通过 adb 部署（仅在用户要求部署或执行真机验证时操作）：
+
+```powershell
+adb push dist/remote-android-agent-arm64 /data/local/tmp/remote-android-agent
+adb shell chmod 755 /data/local/tmp/remote-android-agent
+adb forward tcp:18022 tcp:18022
+```
+
+历史 proot 环境通过 remote-ops（手机宿主机真 root）部署的方式：
+
+```text
+mcp__remote-ops__upload_file local_path=/root/RemoteAndroid/target/aarch64-linux-android/release/remote-android-agent
+  remote_path=/data/local/tmp/remote-android-agent overwrite=true
+mcp__remote-ops__sh_exec:
+  for pid in $(pidof remote-android-agent); do kill -9 $pid; done
+  cd /data/local/tmp
+  nohup /data/local/tmp/remote-android-agent --listen 127.0.0.1:18022 > /data/local/tmp/ra-agent.log 2>&1 &
+```
+
+Windows 使用 `python`，Linux/proot 可使用 `python3`。Python 脚本会自动选择当前系统的 proxy；先验证本地 MCP，再按实际手机连接执行真机测试：
+
+```powershell
+python scripts/mcp_smoke.py --local-only  # 无需手机
+python scripts/mcp_smoke.py              # 需要 agent
+python scripts/ra.py device_info
+python scripts/shot.py 540 "$env:TEMP/shot.jpg"
+```
+
+历史 proot 示例：
+
+```sh
+python3 scripts/mcp_smoke.py
+python3 scripts/ra.py device_info
+python3 scripts/ra.py ui_dump '{"max_nodes":30}'
+python3 scripts/ra.py screen_capture '{}'   # 图片输出被摘要
+python3 scripts/shot.py 540 /tmp/shot.jpg   # 保存截图后用 read_image 看
+```
+
+`scripts/ra.py` 每次新建 proxy 连接；agent 允许新连接接管空闲连接，正常。
+
+### 必测清单（改动后）
+
+- `cargo test --workspace`
+- `cargo check --workspace`
+- Windows：`.\buildAll.ps1 -Check`；Linux/proot：`scripts/build.sh`
+- Windows 本地 MCP：`python scripts/mcp_smoke.py --local-only`
+- 以下为真机回归项：仅在手机已连接且任务涉及真机验证/部署时执行；没有连接时明确记录未测，不能把旧验证结果当作当前结果。
+- 部署/重启 agent，`python scripts/mcp_smoke.py`
+- `device_info` / `screen_info` / `screen_capture`（看图）
+- `ui_dump`（`source` 应为 `uiautomation`，`dump_ms` 通常 < 100）
+- `ui_find` / `ui_click`（文本节点 → 可点击祖先）
+- `ui_set_text` Unicode（例如在设置搜索框输入“中文测试123”，再 `ui_find` 验证）
+- `ui_scroll` 无 `until` 时只滑一次
+- `ui_press back`、`ui_global home`
+- `app_start` 后立即 `ui_dump`（默认等待 300 ms，应看到目标 app）
+- `sh_exec` / `write_text` / `upload_file` / `download_file`
+- sidecar 失败时 fallback `uiautomator` 仍可用（但慢；先确保没有 stale sidecar）
+
+## 6. 已知坑
+
+1. **不要在 `sh -c` 里用 `pkill -f <模式>` / `pgrep -f <模式>`**，shell 自己的 cmdline 会包含模式，可能把自己杀掉。用 `pidof <精确进程名>`，或运行时拼接模式：
+   ```sh
+   pat=$(printf 'com.remoteandroid.Ui%s' Server); pgrep -f "$pat"
+   ```
+2. **stale sidecar 会占住 UiAutomation**：新 sidecar 报
+   `UiAutomationService ... already registered`。agent 的 `kill_stale()` 会按
+   `com.remoteandroid.UiServer` 匹配并 `kill -9`，然后等 18023 端口释放。
+   如果失败，手动：
+   ```sh
+   pat=$(printf 'com.remoteandroid.Ui%s' Server); for p in $(pgrep -f "$pat"); do kill -9 $p; done
+   ```
+3. sidecar 每个 agent 进程启动时生成新 token；旧 sidecar token 不匹配，agent 会杀掉重启。不要手动用固定 token 启动后不管，否则新 agent 首次 UI 调用会先清理它。
+4. `uiautomator dump` 在动态页面可能 10–20 s，并会与常驻 sidecar 抢 UiAutomation；它只是 fallback。看到 `source: "uiautomator"` 且 `dump_ms` 很大，先修 sidecar。
+5. agent 没有开机自启；重启手机后需要重新启动。
+6. `screen_capture` 走 `screencap`；`FLAG_SECURE` 窗口会黑屏，这是系统限制。
+7. `input text` 只支持 ASCII；Unicode 必须走 sidecar。sidecar 不可用时 `ui_set_text` 对非 ASCII 会返回 `unsupported`。
+8. `screen_info` 用 `dumpsys` 文本解析；MIUI 字段与 AOSP 有差异，缺字段时可用 `sh_exec` 兜底。
+9. 改 `crates/protocol` 的 magic/version/PSK 会让旧 proxy/agent 不兼容；两端口径必须一致。
+10. 旧 proot 环境内存常 < 1 GiB，release LTO 构建用 `CARGO_BUILD_JOBS=3`；当前 Windows 开发机无需照搬该限制。不要并发跑多个大构建。
+11. `/sdcard` 在 proot 可写但不可执行、不能建链接；把测试文件放 `/tmp` 或 `/root`。宿主机 `/data/local/tmp` 与 proot 不共享，读宿主机文件要用 remote-ops 的 `read_text`，或写到 `/sdcard` 共享。
+12. 截图/XML 测试路径：sidecar 和 agent 都在宿主机，文件路径是**宿主机**路径；proot 里看不到 `/data/local/tmp`。调试时写到 `/sdcard/...` 两边都能读。
+
+## 7. 扩展工具
+
+1. `crates/agent/src/lib.rs`：增加 operation 字符串、参数结构体、`dispatch` 分支、`SUPPORTED_OPERATIONS`。
+2. Android 实现放 `crates/agent/src/android/`；命令用 `android::exec::run`（无 shell、超时、输出上限），避免字符串拼接注入。
+3. `crates/proxy/src/mcp.rs`：
+   - `tool_names()` 加名字；
+   - `tool_definitions()` 加 schema/描述/annotations；
+   - 大多直接 `client.call(name, arguments)`；proxy 本地工具才写 `execute_single_tool` 分支。
+4. 涉及 UI 的操作后调用 `ui::invalidate_cache()`。
+5. 更新 `README.md` 工具表与 `AGENTS.md` 必测清单。
+6. 工具返回值尽量 JSON 化；大文本/图片走特殊 result 处理（参考 `screen_capture`、`read_text`）。
+
+## 8. 当前验证状态（2026-10-26）
+
+- Windows 本机 `buildAll.ps1 -Check` 通过：sidecar、Android arm64 agent、Windows x64 proxy 均已构建，产物在 `dist/`。
+- 使用 Rust 1.98.1、NDK `29.0.14206865`、SDK Platform 36、Build-Tools 37.0.0 和 Android Studio JDK 21；agent 的 ELF 元数据确认 AArch64、API 28、NDK r29。
+- `cargo test --workspace` 共 59 项通过；`cargo check --workspace`、`cargo check-android`、`cargo fmt --all -- --check` 通过。
+- Windows proxy 本地 MCP 冒烟通过：初始化、64 个工具、`remote_status`；Python 脚本支持从其他工作目录自动定位本机产物。
+- 此次为开发环境迁移，未部署/重启手机，未重新执行 Android 真机回归。
+
+### 历史真机验证（2026-10-18）
+
+- 真机 Android 14 验证通过：device_info、screen_info、screen_capture（MCP image，含 screen_on/keyguard 元数据；屏幕熄灭返回明确错误）、ui_dump（sidecar 15–60 ms，`source=uiautomation`）、ui_find、ui_click（含可点击祖先）、ui_set_text（中文 `中文测试123` / `测试wifi`、clear=false 追加）、ui_scroll（无 until 只滑一次）、ui_swipe、ui_press back、ui_global notifications/collapse、app_start（默认等待 300 ms）/stop、app_list/info、settings get/put/list、logcat、volume get、upload/download（SHA-256 一致）、文件工具、sh_exec、后台进程作业、MCP batch、remote_probe/status/wait_remote。
+- DSH 内的 `mcp__remote-android__*` 工具已实际调用验证（agent_info、remote_probe、screen_info、ui_dump、screen_capture）。
+- 未验证：app_install/uninstall（避免动用户应用）、reboot（避免重启）、x86_64 agent、Android 9/10 真机。

@@ -1,0 +1,4 @@
+# Android linker paths are machine-specific. scripts/setup-toolchain.ps1 sets
+# them from the local NDK; scripts/build.sh uses the legacy Unix wrapper.
+[alias]
+check-android = "check -p remote-android-agent --target aarch64-linux-android"
