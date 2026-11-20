@@ -15,37 +15,8 @@ use remote_android_protocol::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-#[derive(Debug)]
-pub struct ClientError {
-    pub kind: String,
-    pub message: String,
-}
-
-impl ClientError {
-    pub(crate) fn local(kind: &str, message: impl Into<String>) -> Self {
-        Self {
-            kind: kind.to_string(),
-            message: message.into(),
-        }
-    }
-}
-
-impl std::fmt::Display for ClientError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for ClientError {}
-
-impl From<RemoteError> for ClientError {
-    fn from(value: RemoteError) -> Self {
-        Self {
-            kind: value.kind,
-            message: value.message,
-        }
-    }
-}
+mod error;
+pub use error::ClientError;
 
 pub struct RemoteClient {
     remote: SocketAddrV4,
@@ -54,6 +25,7 @@ pub struct RemoteClient {
     psk: Vec<u8>,
     session: Option<Session>,
     next_request_id: u64,
+    operation_attempts: u64,
     last_activity: Option<Instant>,
     health_check_after: Duration,
     last_success_at_ms: Option<u64>,
@@ -77,6 +49,7 @@ impl RemoteClient {
             psk,
             session: None,
             next_request_id: 1,
+            operation_attempts: 0,
             last_activity: None,
             health_check_after: DEFAULT_HEALTH_CHECK_AFTER,
             last_success_at_ms: None,
@@ -85,6 +58,10 @@ impl RemoteClient {
             last_agent_info: None,
             rebooting: false,
         }
+    }
+
+    pub(crate) fn operation_attempts(&self) -> u64 {
+        self.operation_attempts
     }
 
     pub fn remote_status(&self) -> Value {
@@ -141,20 +118,18 @@ impl RemoteClient {
     }
 
     pub fn call(&mut self, operation: &str, arguments: Value) -> Result<Value, ClientError> {
+        let payload = encode_request(operation, &arguments)?;
         self.prepare_connection()?;
         let request_id = self.allocate_request_id()?;
-        let request = RemoteRequest {
-            operation: operation.to_string(),
-            arguments,
-        };
+        self.operation_attempts = self.operation_attempts.saturating_add(1);
         let result = (|| {
             let session = self.session.as_mut().expect("connected");
             session
-                .send_json(FrameType::Request, request_id, &request)
+                .send(FrameType::Request, request_id, &payload)
                 .map_err(protocol_error)?;
             receive_remote_response(session, request_id)
         })();
-        let result = self.finish_operation(result);
+        let result = self.finish_operation(result.map_err(ClientError::during_request), true);
         if operation == "agent_info"
             && let Ok(agent_info) = &result
         {
@@ -263,7 +238,8 @@ impl RemoteClient {
         let response = self.call("reboot", json!({"delay_ms": delay_ms}));
         let (acknowledged, disconnect_observed, _agent_response) = match response {
             Ok(response) => (true, false, Some(response)),
-            Err(error) if error.kind == "connection_uncertain" => (false, true, None),
+            Err(error) if error.disconnected_during_request() => (false, true, None),
+            Err(error) if error.kind == "connection_uncertain" => (false, false, None),
             Err(error) => return Err(error),
         };
         self.session = None;
@@ -333,27 +309,25 @@ impl RemoteClient {
         let sha256 = hash_file(&mut file, local_path, size)?;
         file.seek(SeekFrom::Start(0))
             .map_err(|error| ClientError::local("io", format!("seek {local_path}: {error}")))?;
+        let request_payload = encode_request(
+            "upload_file",
+            &serde_json::to_value(UploadRequest {
+                remote_path: remote_path.to_string(),
+                size,
+                sha256: sha256.clone(),
+                overwrite,
+                resume,
+                mode,
+            })
+            .expect("serializable"),
+        )?;
         self.prepare_connection()?;
         let request_id = self.allocate_request_id()?;
+        self.operation_attempts = self.operation_attempts.saturating_add(1);
         let result = (|| {
             let session = self.session.as_mut().expect("connected");
             session
-                .send_json(
-                    FrameType::Request,
-                    request_id,
-                    &RemoteRequest {
-                        operation: "upload_file".to_string(),
-                        arguments: serde_json::to_value(UploadRequest {
-                            remote_path: remote_path.to_string(),
-                            size,
-                            sha256: sha256.clone(),
-                            overwrite,
-                            resume,
-                            mode,
-                        })
-                        .expect("serializable"),
-                    },
-                )
+                .send(FrameType::Request, request_id, &request_payload)
                 .map_err(protocol_error)?;
             let metadata = receive_transfer_metadata(session, request_id, size)?;
             if metadata.offset > size {
@@ -420,7 +394,7 @@ impl RemoteClient {
                 "destination": remote_path
             }))
         })();
-        self.finish_operation(result)
+        self.finish_operation(result.map_err(ClientError::during_request), false)
     }
 
     pub fn download(
@@ -467,24 +441,22 @@ impl RemoteClient {
         }
         let (prefix_digest, prefix_sha256) =
             hash_local_prefix(&mut temp, requested_offset, &partial.to_string_lossy())?;
+        let request_payload = encode_request(
+            "download_file",
+            &serde_json::to_value(DownloadRequest {
+                remote_path: remote_path.to_string(),
+                offset: requested_offset,
+                prefix_sha256: (requested_offset > 0).then_some(prefix_sha256.clone()),
+            })
+            .expect("serializable"),
+        )?;
         self.prepare_connection()?;
         let request_id = self.allocate_request_id()?;
+        self.operation_attempts = self.operation_attempts.saturating_add(1);
         let result = (|| {
             let session = self.session.as_mut().expect("connected");
             session
-                .send_json(
-                    FrameType::Request,
-                    request_id,
-                    &RemoteRequest {
-                        operation: "download_file".to_string(),
-                        arguments: serde_json::to_value(DownloadRequest {
-                            remote_path: remote_path.to_string(),
-                            offset: requested_offset,
-                            prefix_sha256: (requested_offset > 0).then_some(prefix_sha256.clone()),
-                        })
-                        .expect("serializable"),
-                    },
-                )
+                .send(FrameType::Request, request_id, &request_payload)
                 .map_err(protocol_error)?;
             let first = session.receive().map_err(protocol_error)?;
             check_request_id(&first, request_id)?;
@@ -574,9 +546,11 @@ impl RemoteClient {
                             .map_err(|error| {
                                 ClientError::local("io", format!("flush {local_path}: {error}"))
                             })?;
-                        preserve_local_mode(target, &partial)?;
+                        preserve_local_mode(target, &partial)
+                            .map_err(ClientError::after_response)?;
                         drop(temp);
-                        persist_local(&partial, target, overwrite)?;
+                        persist_local(&partial, target, overwrite)
+                            .map_err(ClientError::after_response)?;
                         return Ok(json!({
                             "bytes_transferred": total - metadata.offset,
                             "size": total,
@@ -600,7 +574,7 @@ impl RemoteClient {
                 }
             }
         })();
-        let result = self.finish_operation(result);
+        let result = self.finish_operation(result.map_err(ClientError::during_request), false);
         if result.is_err() && !resume {
             let _ = fs::remove_file(&partial);
         }
@@ -652,7 +626,7 @@ impl RemoteClient {
             Err(error) => {
                 self.session = None;
                 self.last_activity = None;
-                let error_value = json!({"kind": error.kind, "message": error.message});
+                let error_value = error.details();
                 self.last_error = Some(error_value.clone());
                 json!({
                     "address": self.remote.to_string(),
@@ -794,7 +768,11 @@ impl RemoteClient {
         Ok(agent_info)
     }
 
-    fn finish_operation<T>(&mut self, result: Result<T, ClientError>) -> Result<T, ClientError> {
+    fn finish_operation<T>(
+        &mut self,
+        result: Result<T, ClientError>,
+        reuse_remote_error: bool,
+    ) -> Result<T, ClientError> {
         match &result {
             Ok(_) => {
                 self.last_activity = Some(Instant::now());
@@ -802,12 +780,13 @@ impl RemoteClient {
                 self.last_error = None;
             }
             Err(error) => {
-                self.session = None;
-                self.last_activity = None;
-                self.last_error = Some(json!({
-                    "kind": error.kind,
-                    "message": error.message
-                }));
+                if reuse_remote_error && error.reusable_reply() {
+                    self.last_activity = Some(Instant::now());
+                } else {
+                    self.session = None;
+                    self.last_activity = None;
+                }
+                self.last_error = Some(error.details());
             }
         }
         result
@@ -907,24 +886,58 @@ fn check_request_id(
 }
 
 fn protocol_error(error: remote_android_protocol::ProtocolError) -> ClientError {
-    ClientError::local(
-        "connection_uncertain",
-        format!("remote connection failed; request was not replayed: {error}"),
-    )
+    if let remote_android_protocol::ProtocolError::Io(io) = &error {
+        let disconnected = matches!(
+            io.kind(),
+            std::io::ErrorKind::UnexpectedEof
+                | std::io::ErrorKind::ConnectionReset
+                | std::io::ErrorKind::ConnectionAborted
+                | std::io::ErrorKind::BrokenPipe
+                | std::io::ErrorKind::NotConnected
+        );
+        ClientError::transport(
+            "connection_uncertain",
+            format!("remote connection failed; request was not replayed: {error}"),
+            true,
+        )
+        .with_disconnect(disconnected)
+    } else {
+        ClientError::protocol(format!(
+            "remote protocol failed; request was not replayed: {error}"
+        ))
+    }
 }
 
 fn connection_error(error: remote_android_protocol::ProtocolError) -> ClientError {
-    ClientError::local(
+    ClientError::transport(
         "connection_unavailable",
         format!("could not establish remote connection; request was not sent: {error}"),
+        false,
     )
 }
 
 fn health_check_error(error: remote_android_protocol::ProtocolError) -> ClientError {
-    ClientError::local(
+    ClientError::transport(
         "connection_unavailable",
         format!("health check failed: {error}"),
+        false,
     )
+}
+
+fn encode_request(operation: &str, arguments: &Value) -> Result<Vec<u8>, ClientError> {
+    #[derive(serde::Serialize)]
+    struct Request<'a> {
+        operation: &'a str,
+        arguments: &'a Value,
+    }
+    remote_android_protocol::encoding::to_vec_bounded(
+        &Request {
+            operation,
+            arguments,
+        },
+        DEFAULT_MAX_CONTROL_BYTES,
+    )
+    .map_err(|error| ClientError::local("invalid_params", error.to_string()))
 }
 
 fn persist_local(source: &Path, target: &Path, overwrite: bool) -> Result<(), ClientError> {

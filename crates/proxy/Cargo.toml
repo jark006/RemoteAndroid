@@ -6,8 +6,6 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-base64.workspace = true
-regex.workspace = true
 remote-android-protocol = { path = "../protocol" }
 serde.workspace = true
 serde_json.workspace = true

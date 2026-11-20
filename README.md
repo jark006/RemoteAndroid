@@ -162,7 +162,7 @@ AI：
 
 ## 🧰 MCP 工具
 
-proxy 暴露 64 个工具，全部通过同一个认证连接执行。
+proxy 暴露 64 个工具，全部通过同一个认证连接执行。所有工具参数在 proxy 端预检后才发往设备（错误参数直接本地拒绝，`request_started: false`）；响应默认 compact 模式（单行 JSON、省略诊断字段），任何工具传 `response_mode: "full"` 可获得完整 pretty JSON，被省略的字段在 `_response.omitted_fields` 中明确列出。
 
 ### 连接 / 设备
 
@@ -228,7 +228,7 @@ proxy 暴露 64 个工具，全部通过同一个认证连接执行。
 | `mkdir` / `remove` / `move` / `copy` / `chmod` / `symlink` | 文件操作 |
 | `pids` / `process_info` / `kill` / `pkill` | 进程查看与信号 |
 | `process_start` / `process_output` / `process_wait` / `process_signal` / `process_close` | 后台长任务作业 |
-| `batch` | 一次往返执行最多 16 个只读检查工具 |
+| `batch` | 一次往返执行最多 16 个只读检查工具（另含 sh_exec/exec）；全部子调用先预检再执行首项，不确定错误后剩余项标记 `not_executed` |
 
 ## 🔍 Selector 语义
 
@@ -321,11 +321,13 @@ remote-android-agent [--listen 0.0.0.0:18022] [--max-transfer-bytes 4294967296]
 
 ```text
 remote-android-proxy [--remote IPv4:PORT] [--timeout-ms 310000]
-                     [--max-transfer-bytes 4294967296] [--psk SECRET]
+                     [--max-transfer-bytes 4294967296] [--response-mode compact|full]
+                     [--psk SECRET]
 ```
 
 - 默认 `--remote 127.0.0.1:18022`（适合 proxy 和 agent 在同一台手机/同一台机器上）。
 - 连接 PC 控制手机时改为 `--remote 手机IP:18022`。
+- `--response-mode` 设置进程级响应详略（默认 compact）；单次调用也可传 `response_mode` 参数覆盖。
 - 也支持 `REMOTE_ANDROID_PSK` 环境变量。
 
 ## 🔐 安全

@@ -1,17 +1,20 @@
 use std::env;
-use std::io::{self, BufRead, Write};
+use std::io::{self, Write};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::time::Duration;
 
 use remote_android_protocol::{BUILTIN_PSK, DEFAULT_MAX_TRANSFER_BYTES, PROTOCOL_VERSION};
 use remote_android_proxy::client::RemoteClient;
-use remote_android_proxy::mcp::{MCP_PROTOCOL_VERSION, handle_message};
+use remote_android_proxy::mcp::{MCP_PROTOCOL_VERSION, tool_names};
+use remote_android_proxy::response::ResponseMode;
+use remote_android_proxy::stdio;
 
 struct Config {
     remote: SocketAddrV4,
     timeout: Duration,
     max_transfer_bytes: u64,
     psk: Vec<u8>,
+    response_mode: ResponseMode,
 }
 
 fn main() {
@@ -21,10 +24,11 @@ fn main() {
         .any(|argument| argument == "--version" || argument == "-v")
     {
         println!(
-            "remote-android-proxy v{} (MCP {}, protocol v{})",
+            "remote-android-proxy v{} (MCP {}, protocol v{}, {} tools)",
             env!("CARGO_PKG_VERSION"),
             MCP_PROTOCOL_VERSION,
-            PROTOCOL_VERSION
+            PROTOCOL_VERSION,
+            tool_names().len()
         );
         return;
     }
@@ -33,10 +37,12 @@ fn main() {
         .any(|argument| argument == "--help" || argument == "-h")
     {
         println!(
-            "usage: remote-android-proxy [--remote IPv4:PORT] [--timeout-ms 310000] [--max-transfer-bytes 4294967296] [--psk SECRET]\n\
+            "usage: remote-android-proxy [--remote IPv4:PORT] [--timeout-ms 310000] [--max-transfer-bytes 4294967296] [--response-mode compact|full] [--psk SECRET]\n\
              \n\
              MCP stdio server. Configure it in the MCP client, e.g.:\n\
-             {{\"mcpServers\":{{\"remote-android\":{{\"command\":\"remote-android-proxy\",\"args\":[\"--remote\",\"192.168.1.23:18022\"]}}}}}}"
+             {{\"mcpServers\":{{\"remote-android\":{{\"command\":\"remote-android-proxy\",\"args\":[\"--remote\",\"192.168.1.23:18022\"]}}}}}}\n\
+             \n\
+             Responses default to compact; every tool also accepts response_mode=full per call."
         );
         return;
     }
@@ -51,54 +57,23 @@ fn main() {
         config.psk,
     );
     eprintln!(
-        "remote-android-proxy v{} MCP {} protocol v{} -> {}",
+        "remote-android-proxy v{} MCP {} protocol v{} -> {} (response_mode {})",
         env!("CARGO_PKG_VERSION"),
         MCP_PROTOCOL_VERSION,
         PROTOCOL_VERSION,
-        config.remote
+        config.remote,
+        config.response_mode.name()
     );
     let stdin = io::stdin();
     let mut stdout = io::stdout();
-    for line in stdin.lock().lines() {
-        let line = match line {
-            Ok(line) => line,
-            Err(error) => {
-                eprintln!("stdin read failed: {error}");
-                break;
-            }
-        };
-        if line.trim().is_empty() {
-            continue;
-        }
-        let message: serde_json::Value = match serde_json::from_str(&line) {
-            Ok(message) => message,
-            Err(error) => {
-                let response = serde_json::json!({
-                    "jsonrpc": "2.0",
-                    "id": serde_json::Value::Null,
-                    "error": {"code": -32700, "message": format!("parse error: {error}")}
-                });
-                write_message(&mut stdout, &response);
-                continue;
-            }
-        };
-        if let Some(response) = handle_message(message, &mut client) {
-            write_message(&mut stdout, &response);
-        }
-    }
-}
-
-fn write_message(stdout: &mut io::Stdout, response: &serde_json::Value) {
-    match serde_json::to_string(response) {
-        Ok(encoded) => {
-            if writeln!(stdout, "{encoded}")
-                .and_then(|_| stdout.flush())
-                .is_err()
-            {
-                std::process::exit(0);
-            }
-        }
-        Err(error) => eprintln!("failed to encode MCP response: {error}"),
+    if let Err(error) = stdio::serve(
+        &mut stdin.lock(),
+        &mut stdout,
+        &mut client,
+        config.response_mode,
+    ) {
+        let _ = writeln!(io::stderr(), "stdio loop failed: {error}");
+        std::process::exit(1);
     }
 }
 
@@ -110,6 +85,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Config, String> 
         .ok()
         .map(String::into_bytes)
         .unwrap_or_else(|| BUILTIN_PSK.to_vec());
+    let mut response_mode = ResponseMode::default();
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -139,6 +115,13 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Config, String> 
                     .parse::<u64>()
                     .map_err(|_| "--max-transfer-bytes requires a positive integer".to_string())?;
             }
+            "--response-mode" => {
+                let value = args
+                    .next()
+                    .ok_or("--response-mode requires compact or full")?;
+                response_mode = ResponseMode::parse(&value)
+                    .map_err(|_| "--response-mode requires compact or full")?;
+            }
             "--psk" => {
                 let value = args
                     .next()
@@ -163,6 +146,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Config, String> 
         timeout,
         max_transfer_bytes,
         psk,
+        response_mode,
     })
 }
 
@@ -201,5 +185,18 @@ mod tests {
     #[test]
     fn zero_timeout_is_rejected() {
         assert!(parse_args(["--timeout-ms".to_string(), "0".to_string()]).is_err());
+    }
+
+    #[test]
+    fn response_mode_defaults_to_compact_and_can_be_overridden() {
+        assert_eq!(parse_args([]).unwrap().response_mode, ResponseMode::Compact);
+        assert_eq!(
+            parse_args(["--response-mode".to_string(), "full".to_string()])
+                .unwrap()
+                .response_mode,
+            ResponseMode::Full
+        );
+        assert!(parse_args(["--response-mode".to_string()]).is_err());
+        assert!(parse_args(["--response-mode".to_string(), "unknown".to_string()]).is_err());
     }
 }

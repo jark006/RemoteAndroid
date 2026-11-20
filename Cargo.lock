@@ -374,8 +374,6 @@ dependencies = [
 name = "remote-android-proxy"
 version = "0.1.0"
 dependencies = [
- "base64",
- "regex",
  "remote-android-agent",
  "remote-android-protocol",
  "serde",

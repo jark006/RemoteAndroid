@@ -1,3 +1,7 @@
+pub mod arguments;
+pub mod encoding;
+pub mod execution;
+
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{self, Read, Write};

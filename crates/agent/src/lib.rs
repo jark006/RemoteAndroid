@@ -18,6 +18,11 @@ use android::ui::{self, Selector};
 use error::{AgentError, AgentResult};
 use tools::jobs::JobManager;
 
+use remote_android_protocol::arguments::{
+    HashArgs, KillArgs, PathArgs, PidArgs, PidsArgs, ReadFileLinesArgs, ReadTextArgs, TailTextArgs,
+    ValidateArguments, WriteTextArgs,
+};
+use remote_android_protocol::execution::{ExecArgs, ShExecArgs};
 use remote_android_protocol::{DEFAULT_PROCESS_JOB_TIMEOUT_MS, DEFAULT_REBOOT_DELAY_MS};
 
 pub const SUPPORTED_OPERATIONS: &[&str] = &[
@@ -293,11 +298,11 @@ pub fn dispatch(
             system::volume(&args.action, &args.stream, args.level)
         }
         "sh_exec" | "shell" => {
-            let args: ShArgs = decode(arguments)?;
+            let args: ShExecArgs = decode_validated(arguments)?;
             tools::command::sh_exec(&args.command, args.timeout_ms)
         }
         "exec" => {
-            let args: ExecArgs = decode(arguments)?;
+            let args: ExecArgs = decode_validated(arguments)?;
             tools::command::exec(
                 &args.program,
                 &args.args,
@@ -340,15 +345,15 @@ pub fn dispatch(
             tools::jobs::process_close(jobs, args.job_id)
         }
         "pids" => {
-            let args: PidsArgs = decode(arguments)?;
+            let args: PidsArgs = decode_validated(arguments)?;
             tools::process::pids(args.filter.as_deref(), args.cursor.as_deref(), args.limit)
         }
         "process_info" => {
-            let args: PidArgs = decode(arguments)?;
+            let args: PidArgs = decode_validated(arguments)?;
             tools::process::process_info(args.pid)
         }
         "kill" => {
-            let args: KillArgs = decode(arguments)?;
+            let args: KillArgs = decode_validated(arguments)?;
             tools::process::kill(args.pid, args.signal)
         }
         "pkill" => {
@@ -356,11 +361,11 @@ pub fn dispatch(
             tools::process::pkill(&args.name, args.signal)
         }
         "read_text" => {
-            let args: ReadTextArgs = decode(arguments)?;
+            let args: ReadTextArgs = decode_validated(arguments)?;
             tools::files::read_text(&args.path, args.offset, args.max_bytes)
         }
         "read_file_lines" => {
-            let args: ReadFileLinesArgs = decode(arguments)?;
+            let args: ReadFileLinesArgs = decode_validated(arguments)?;
             tools::files::read_file_lines(
                 &args.path,
                 args.start_line,
@@ -369,11 +374,11 @@ pub fn dispatch(
             )
         }
         "tail_text" => {
-            let args: TailTextArgs = decode(arguments)?;
+            let args: TailTextArgs = decode_validated(arguments)?;
             tools::files::tail_text(&args.path, args.lines, args.max_bytes)
         }
         "write_text" => {
-            let args: WriteTextArgs = decode(arguments)?;
+            let args: WriteTextArgs = decode_validated(arguments)?;
             tools::files::write_text(&args.path, &args.content)
         }
         "apply_patch" => {
@@ -403,11 +408,11 @@ pub fn dispatch(
             )
         }
         "stat" => {
-            let args: PathArgs = decode(arguments)?;
+            let args: PathArgs = decode_validated(arguments)?;
             tools::files::stat(&args.path)
         }
         "file_hash" => {
-            let args: HashArgs = decode(arguments)?;
+            let args: HashArgs = decode_validated(arguments)?;
             tools::files::file_hash(&args.path, args.max_bytes)
         }
         "mkdir" => {
@@ -470,23 +475,16 @@ fn decode<T: for<'de> Deserialize<'de>>(value: Value) -> AgentResult<T> {
     serde_json::from_value(value).map_err(|err| AgentError::invalid(err.to_string()))
 }
 
+fn decode_validated<T: for<'de> Deserialize<'de> + ValidateArguments>(
+    value: Value,
+) -> AgentResult<T> {
+    let args: T = decode(value)?;
+    args.validate().map_err(AgentError::invalid)?;
+    Ok(args)
+}
+
 fn default_true() -> bool {
     true
-}
-fn default_read_bytes() -> usize {
-    1024 * 1024
-}
-fn default_tail_bytes() -> usize {
-    256 * 1024
-}
-fn default_line_bytes() -> usize {
-    256 * 1024
-}
-fn default_lines() -> usize {
-    100
-}
-fn default_start_line() -> u64 {
-    1
 }
 fn default_list_limit() -> usize {
     200
@@ -500,17 +498,8 @@ fn default_grep_results() -> usize {
 fn default_grep_file_bytes() -> u64 {
     1024 * 1024
 }
-fn default_pid_limit() -> usize {
-    1024
-}
-fn default_timeout() -> u64 {
-    tools::command::DEFAULT_TIMEOUT_MS
-}
 fn default_signal() -> i32 {
     15
-}
-fn default_hash_bytes() -> u64 {
-    tools::files::FILE_HASH_MAX_BYTES
 }
 fn default_process_job_timeout() -> u64 {
     DEFAULT_PROCESS_JOB_TIMEOUT_MS
@@ -902,44 +891,6 @@ struct VolumeArgs {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ReadTextArgs {
-    path: String,
-    #[serde(default)]
-    offset: u64,
-    #[serde(default = "default_read_bytes")]
-    max_bytes: usize,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ReadFileLinesArgs {
-    path: String,
-    #[serde(default = "default_start_line")]
-    start_line: u64,
-    end_line: Option<u64>,
-    #[serde(default = "default_line_bytes")]
-    max_bytes: usize,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct TailTextArgs {
-    path: String,
-    #[serde(default = "default_lines")]
-    lines: usize,
-    #[serde(default = "default_tail_bytes")]
-    max_bytes: usize,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct WriteTextArgs {
-    path: String,
-    content: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct ApplyPatchArgs {
     path: String,
     patch: String,
@@ -972,20 +923,6 @@ struct GrepArgs {
     max_results: usize,
     #[serde(default = "default_grep_file_bytes")]
     max_file_bytes: u64,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PathArgs {
-    path: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct HashArgs {
-    path: String,
-    #[serde(default = "default_hash_bytes")]
-    max_bytes: u64,
 }
 
 #[derive(Deserialize)]
@@ -1044,27 +981,6 @@ struct SymlinkArgs {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ShArgs {
-    command: String,
-    #[serde(default = "default_timeout")]
-    timeout_ms: u64,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ExecArgs {
-    program: String,
-    #[serde(default)]
-    args: Vec<String>,
-    cwd: Option<String>,
-    #[serde(default)]
-    env: BTreeMap<String, String>,
-    #[serde(default = "default_timeout")]
-    timeout_ms: u64,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct ProcessStartArgs {
     program: String,
     #[serde(default)]
@@ -1108,29 +1024,6 @@ struct ProcessSignalArgs {
 #[serde(deny_unknown_fields)]
 struct JobIdArgs {
     job_id: u64,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PidsArgs {
-    filter: Option<String>,
-    cursor: Option<String>,
-    #[serde(default = "default_pid_limit")]
-    limit: usize,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PidArgs {
-    pid: i32,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct KillArgs {
-    pid: i32,
-    #[serde(default = "default_signal")]
-    signal: i32,
 }
 
 #[derive(Deserialize)]

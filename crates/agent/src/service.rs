@@ -477,10 +477,38 @@ fn handle_session(
                         RemoteResponse::failure(error.into())
                     }
                 };
-                session.send_json(FrameType::Response, frame.request_id, &response)?;
+                send_tool_response(&mut session, frame.request_id, &response)?;
             }
         }
     }
+}
+
+/// Bounded response send: a result that exceeds the control limit becomes a
+/// clear `response_too_large` error instead of a protocol failure that would
+/// drop the connection and leave the caller without any outcome.
+fn send_tool_response(
+    session: &mut Session,
+    request_id: u64,
+    response: &RemoteResponse,
+) -> Result<(), ProtocolError> {
+    let payload = match remote_android_protocol::encoding::to_vec_bounded(
+        response,
+        DEFAULT_MAX_CONTROL_BYTES,
+    ) {
+        Ok(payload) => payload,
+        Err(remote_android_protocol::encoding::JsonEncodeError::Json(error)) => {
+            return Err(ProtocolError::Json(error));
+        }
+        Err(remote_android_protocol::encoding::JsonEncodeError::TooLarge(_)) => {
+            let fallback = RemoteResponse::failure(RemoteError {
+                kind: "response_too_large".into(),
+                message: "operation finished but its encoded response exceeded 2 MiB; reduce requested output; a command may already have run, so do not replay it based on this error".into(),
+            });
+            remote_android_protocol::encoding::to_vec_bounded(&fallback, DEFAULT_MAX_CONTROL_BYTES)
+                .expect("bounded static error")
+        }
+    };
+    session.send(FrameType::Response, request_id, &payload)
 }
 
 fn complete_transfer(

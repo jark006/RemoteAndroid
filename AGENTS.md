@@ -40,7 +40,10 @@ MCP client (Claude/Codex/DSH)
 ## 3. 目录
 
 ```
-crates/protocol/        帧协议 + 上传/下载消息（约 1000 行）
+crates/protocol/        帧协议 + 上传/下载消息
+  src/encoding.rs       有界 JSON 编码（to_vec_bounded 等）
+  src/arguments.rs      双端共享的文件/进程参数结构与校验（ValidateArguments）
+  src/execution.rs      双端共享的 exec/sh_exec 参数结构与校验
 crates/agent/
   src/lib.rs            operation dispatch + 参数结构
   src/service.rs        TCP 监听、连接接管、上传下载、已认证请求
@@ -58,9 +61,18 @@ crates/agent/
     system.rs           电源、音量
   src/tools/            从 RemoteOps 复用并适配 Android：files/file_ops/command/jobs/process/timefmt
 crates/proxy/
-  src/mcp.rs            MCP 工具定义 + 调用分发
+  src/mcp.rs            MCP 入口（JSON-RPC 分发、response_mode）
+  src/mcp/catalog.rs    工具注册表（Tool 枚举、annotations、batch 资格）
+  src/mcp/input.rs      全部工具 inputSchema
+  src/mcp/parameters.rs 全部工具参数预检（invalid_params 不触网）
+  src/mcp/dispatch.rs   PreparedCall prepare/execute
+  src/mcp/batch.rs      整批预检、not_executed 标记
+  src/mcp/tests.rs      MCP 边界回归测试
   src/client.rs         认证连接、探活、上传下载、reboot/wait
-  src/main.rs           stdio 循环 + 参数
+  src/client/error.rs   结构化错误（source/outcome/request_started/recovery）
+  src/response.rs       MCP 边界 compact/full 投影（_response.omitted_fields）
+  src/stdio.rs          有界 stdio 循环（超限输入排水、超限输出降级）
+  src/main.rs           CLI + stdio::serve
 ui-helper/
   src/com/remoteandroid/UiServer.java   Java sidecar（app_process 直接运行）
 buildAll.ps1            Windows 一键构建入口
@@ -154,6 +166,9 @@ python3 scripts/shot.py 540 /tmp/shot.jpg   # 保存截图后用 read_image 看
 - `ui_press back`、`ui_global home`
 - `app_start` 后立即 `ui_dump`（默认等待 300 ms，应看到目标 app）
 - `sh_exec` / `write_text` / `upload_file` / `download_file`
+- `response_mode`：默认 compact（`agent_info`/`remote_status` 等带 `_response.omitted_fields`）；`response_mode=full` 返回完整字段
+- `batch`：全部预检后再执行首项；参数错误整批拒绝；不确定错误（transport/protocol）后剩余项报 `not_executed`
+- 错误参数快速拒绝：任何工具传未知字段/越界值应得 JSON-RPC `-32602`（`source=proxy`、`outcome=not_sent`），不触网
 - sidecar 失败时 fallback `uiautomator` 仍可用（但慢；先确保没有 stale sidecar）
 
 ## 6. 已知坑
@@ -179,22 +194,39 @@ python3 scripts/shot.py 540 /tmp/shot.jpg   # 保存截图后用 read_image 看
 10. 旧 proot 环境内存常 < 1 GiB，release LTO 构建用 `CARGO_BUILD_JOBS=3`；当前 Windows 开发机无需照搬该限制。不要并发跑多个大构建。
 11. `/sdcard` 在 proot 可写但不可执行、不能建链接；把测试文件放 `/tmp` 或 `/root`。宿主机 `/data/local/tmp` 与 proot 不共享，读宿主机文件要用 remote-ops 的 `read_text`，或写到 `/sdcard` 共享。
 12. 截图/XML 测试路径：sidecar 和 agent 都在宿主机，文件路径是**宿主机**路径；proot 里看不到 `/data/local/tmp`。调试时写到 `/sdcard/...` 两边都能读。
+13. **用 remote-ops `sh_exec` 启动长驻进程必须 `setsid` + 全部 fd 重定向**：`cd DIR && setsid nohup ./prog --listen ... </dev/null >>log 2>&1 &`。若整条 AND-list 被后台化或进程持有 sh_exec 的 stdout/stderr 管道，remote-ops 会一直等到超时并清理整棵进程树（nohup 挡不住组杀），刚启动的进程会被一起杀掉。`.155` 部署时两次踩坑后用 setsid 解决。
 
 ## 7. 扩展工具
 
 1. `crates/agent/src/lib.rs`：增加 operation 字符串、参数结构体、`dispatch` 分支、`SUPPORTED_OPERATIONS`。
 2. Android 实现放 `crates/agent/src/android/`；命令用 `android::exec::run`（无 shell、超时、输出上限），避免字符串拼接注入。
-3. `crates/proxy/src/mcp.rs`：
-   - `tool_names()` 加名字；
-   - `tool_definitions()` 加 schema/描述/annotations；
-   - 大多直接 `client.call(name, arguments)`；proxy 本地工具才写 `execute_single_tool` 分支。
+3. `crates/proxy/src/mcp/`（四处同步，缺一不可）：
+   - `catalog.rs` 注册表加 `Tool` 枚举项与 batch 资格、annotations；
+   - `input.rs` 加 inputSchema（`tool()` helper 自动注入 response_mode）；
+   - `parameters.rs` 加参数结构与预检（Android 专属走 `validators!` 宏；文件/进程/exec 类直接复用 protocol 共享结构 + `ValidateArguments`）；
+   - `dispatch.rs` 在 `prepare()` 加分支（Android 工具转发原始 arguments，本地工具加 `Action` 分支）。
 4. 涉及 UI 的操作后调用 `ui::invalidate_cache()`。
 5. 更新 `README.md` 工具表与 `AGENTS.md` 必测清单。
-6. 工具返回值尽量 JSON 化；大文本/图片走特殊 result 处理（参考 `screen_capture`、`read_text`）。
+6. 工具返回值尽量 JSON 化；大文本/图片走特殊 result 处理（参考 `screen_capture`、`read_text`；文本工具走 `render_result` 透传）。
+7. 响应详略：诊断型大字段（如 `agent_info.supported_operations/limits` 及 lifecycle 结果内嵌 agent_info）加入 `response.rs` 的 `omitted_paths`，compact 模式自动省略并在 `_response.omitted_fields` 报告；不要无条件删 null/false 字段。
 
-## 8. 当前验证状态（2026-10-26）
+## 8. 当前验证状态（2026-11-21）
 
-### 真机模块部署（本次）
+### 真机部署与回归（.155，Redmi K50 / Android 14 / KernelSU）
+
+- 新版 agent（sha256 `a3ac11e7…`）经旧 agent 的 `upload_file`+`sh_exec` 自部署：staged → self-check → 备份 `/data/local/tmp/remote-android-agent.bak-20261121`（旧版 `44dd14fe…`）→ 替换 `/data/adb/modules/remoteAndroid/remote-android-agent` → 重启。旧 agent 被 kill 时连接中断，改经 remote-ops（.155:8022，v2.0.0/v4）带外通道完成替换与启动；agent 现以 root 运行（pid 22518），模块路径不变，重启后 service.sh 仍有效。
+- 真机回归全部通过：`mcp_smoke.py` 全量（screen_capture 正确报熄屏错误）；device_info/screen_info；`ui_dump` source=uiautomation（热 dump 33 ms）；ui_find/ui_click（可点击祖先）；ui_set_text 中文「中文测试123」（sidecar 路径，ui_find 与截图双验证）；ui_scroll 无 until 恰好一次；ui_press back、ui_global home/unlock；app_start→ui_dump；write/read/patch/lines/hash；upload/download 往返 SHA-256 一致；remote_probe 243 ms。
+- 新行为真机验证：预检拒绝 `-32602`（outcome=not_sent、不触网）；**远端确定性错误后会话保留**（`app_info` 未知包名 → tool_error 带 source=remote/outcome=remote_error 详情，随后 `remote_status` connected=true，旧代理为 false）；compact 省略 `supported_operations/limits` 并报 `_response.omitted_fields`，full 返回完整 57 项；batch 一轮往返两项成功、坏子项整批拒绝；PNG 截图 + `save_path` 设备存档 + 回传查看正常。
+- 屏幕为安全锁屏时 MENU 解锁无效（keyguard 不消失），交互类测试在用户解锁后进行；测毕已恢复熄屏并清理 `/data/local/tmp/ra-test*`。开机自启仍未重启实测。未修改 Java sidecar；本轮无代码改动，未 commit。
+
+### 代理边界工程化（本次，移植 RemoteOps 2.x 改进）
+
+- 移植范围：协议层新增 `encoding.rs`（有界 JSON 编码）、`arguments.rs`/`execution.rs`（双端共享参数结构，agent 端 read/tail/write/stat/hash/pids/kill/exec/sh_exec 改用共享结构 + `decode_validated`）；agent `service.rs` 新增有界响应发送，响应超 2 MiB 回退 `response_too_large` 错误而不再断连；proxy 新增 `client/error.rs` 结构化错误（source/outcome/request_started/prior_requests/recovery），普通调用对远端确定性错误保留会话复用（传输类错误仍断开）；proxy 新增 `stdio.rs` 有界循环（超限输入排水、超限输出降级为 `response_limited`）；proxy 新增 `response.rs` compact/full 投影（默认 compact 单行 JSON，`agent_info`/`remote_probe`/`remote_status`/`set_remote`/`wait_remote`/`reboot` 省略 `supported_operations`/`limits` 并在 `_response.omitted_fields` 报告）；`mcp.rs` 拆分为 catalog/input/parameters/dispatch/batch/tests，全部 64 工具 proxy 端参数预检，batch 整批预检后才执行首项、不确定错误后剩余项标 `not_executed`；proxy 增加 `--response-mode` 参数；proxy 移除未使用的 base64/regex 依赖。
+- 兼容性：wire 协议不变（magic `RAND`/protocol v1），`response_too_large` 仅为新增 error kind 字符串，新旧 proxy↔agent 互通；工具输入仅新增可选 `response_mode`。
+- 验证：`cargo test --workspace` 79 项通过（protocol 16、agent 44、proxy 19）；`cargo check --workspace`、`cargo fmt --all -- --check` 通过；`python scripts/mcp_smoke.py --local-only` 通过（含 response_mode schema、preflight 拒绝、batch 预检/not_executed、超大输入排水断言）；`.uildAll.ps1 -Check` 通过，dist 产物已刷新。
+- 未做：真机部署与真机回归（agent/proxy 二进制已重建但未推送手机）；本次未修改 Java sidecar。
+
+### 真机模块部署（2026-10-26）
 
 - 通过 RemoteAndroid 核实 `.155` 的 KernelSU 模块，并将完整模块复制至 `.27`（Sony Xperia XZ2 Premium，Android 15 / SDK 35，Magisk 31.1）。
 - 模块文件 SHA-256 全部一致；`.27` 当前 agent 从模块目录以 root 运行，PID 30984；重复执行 `service.sh` 未产生新进程。
