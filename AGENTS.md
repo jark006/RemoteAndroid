@@ -99,13 +99,7 @@ cargo build --release -p remote-android-proxy
 
 ## 5. 部署 / 重启 / 测试
 
-仅在任务要求部署或真机验证且设备已连接时操作。通过 ADB 推送 agent 并转发端口，启动命令及模块部署步骤见 `docs/deployment.md`。
-
-```powershell
-adb push dist/remote-android-agent-arm64 /data/local/tmp/remote-android-agent
-adb shell chmod 755 /data/local/tmp/remote-android-agent
-adb forward tcp:18022 tcp:18022
-```
+仅在任务要求部署或真机验证且设备已连接时操作。常规部署使用 Releases 中的 Magisk / KernelSU 模块 ZIP，调试自建 agent 可通过 ADB 手动部署。安装、连接和更新步骤见 `docs/deployment.md`。
 
 Windows 使用 `python`，Linux/proot 可使用 `python3`。Python 脚本会自动选择当前系统的 proxy；先验证本地 MCP，再按实际手机连接执行真机测试：
 

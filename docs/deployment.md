@@ -1,83 +1,40 @@
 # 部署 RemoteAndroid agent
 
-## 手动部署
+## 刷入正式发布的模块
 
-在已开启 USB 调试的 Android 9+ arm64 设备上，可用 ADB 推送并启动 agent。通过 USB 控制时，让 agent 监听手机回环地址，然后用 `adb forward` 将控制端端口映射到设备。需要局域网直连时，使用目标设备的局域网 IPv4 地址和自定义 PSK。[README 快速开始](../README.md#2-部署-agent-到手机)
+使用已 root、装有 Magisk 或 KernelSU 的 Android 9+ arm64 设备。
 
-`/data/local/tmp/remote-android-agent` 是手动部署的示例路径。使用多个 ADB 设备时，在相应命令的 `adb` 后加 `-s SERIAL`，用 `adb devices` 查看序列号。
+1. 在 GitHub Releases 的 **Assets** 下载模块 ZIP。v0.1.0 的资产名为 `remote-android-magisk-v0.1.0.zip`，同一个包适用于 Magisk 和 KernelSU。[下载模块](https://github.com/jark006/RemoteAndroid/releases/latest)
+2. 打开手机上的 Magisk 或 KernelSU 管理器，进入 **模块** 页面，选择从本地安装并选中 ZIP。
+3. 安装成功后重启手机。确认 **RemoteAndroid Agent** 模块已启用，Android 开机完成后，模块的 `service.sh` 会以 root 启动 agent。
+4. 按使用场景配置连接和认证，再设置控制端的 proxy。[README 快速开始](../README.md#3-连接手机并配置-mcp)
 
-## 通过 Magisk 或 KernelSU 开机启动
+模块 ID 为 `remoteAndroid`，通常安装到 `/data/adb/modules/remoteAndroid`。启动日志为 `/data/local/tmp/remote-android-agent.log`，UiAutomation sidecar 日志为 `/data/local/tmp/remote-android-ui.log`。
 
-在装有 Magisk 或 KernelSU 的设备上，可将同一个 arm64 agent 放进模块，由管理器在开机后启动。准备以下文件，脚本使用 LF 换行。
+## 连接方式和 PSK
 
-```text
-module.prop
-customize.sh
-service.sh
-skip_mount
-remote-android-agent
-```
+v0.1.0 发布包中的 `service.sh` 默认使用 `--listen 0.0.0.0:18022`，因此 agent 接受手机各网络接口上的连接。默认 PSK 是公开的，长期使用前请设置自定义 PSK。
 
-将构建得到的 `dist/remote-android-agent-arm64` 复制到模块目录并命名为 `remote-android-agent`。创建空的 `skip_mount` 文件。下面的 `module.prop` 提供模块元数据，更新模块时按实际版本更新 `version` 和 `versionCode`。
+- **USB 转发**。在手机上开启 USB 调试并授权 ADB。在控制端运行 `adb forward tcp:18022 tcp:18022`，proxy 使用 `--remote 127.0.0.1:18022`。只通过 USB 使用时，将手机侧 agent 的监听地址改为 `127.0.0.1:18022`。
+- **局域网直连**。在可信网络上，将 proxy 的 `--remote` 设为手机的实际 IPv4 地址和端口 `18022`。两端使用相同的自定义 PSK。
 
-```properties
-id=remoteAndroid
-name=RemoteAndroid Agent
-version=0.1.0
-versionCode=1
-author=RemoteAndroid contributors
-description=Starts RemoteAndroid agent after Android boots.
-```
-
-安装器通过 `customize.sh` 设置 agent 和启动脚本的执行权限。
-
-```sh
-set_perm "$MODPATH/remote-android-agent" 0 0 0755
-set_perm "$MODPATH/service.sh" 0 0 0755
-```
-
-`service.sh` 等待 Android 开机完成，检查是否已有 agent 在运行，然后启动进程并把输出追加到日志。
-
-```sh
-#!/system/bin/sh
-
-MODDIR=${0%/*}
-LISTEN=127.0.0.1:18022
-LOG_FILE=/data/local/tmp/remote-android-agent.log
-
-umask 077
-attempt=0
-until [ "$(getprop sys.boot_completed)" = 1 ]; do
-  [ "$attempt" -lt 300 ] || exit 1
-  attempt=$((attempt + 1))
-  sleep 1
-done
-
-if pidof remote-android-agent >/dev/null 2>&1; then
-  exit 0
-fi
-
-if [ -f "$MODDIR/agent.psk" ]; then
-  REMOTE_ANDROID_PSK=$(cat "$MODDIR/agent.psk") || exit 1
-  export REMOTE_ANDROID_PSK
-fi
-
-nohup "$MODDIR/remote-android-agent" --listen "$LISTEN" </dev/null >>"$LOG_FILE" 2>&1 &
-```
-
-在模块文件所在目录打包，再通过 Magisk 或 KernelSU 管理器安装生成的 ZIP。
-
-```sh
-python -m zipfile -c ../remote-android-module.zip module.prop customize.sh service.sh skip_mount remote-android-agent
-```
-
-模块启用后，agent 由 `service.sh` 启动。可在设备的已安装模块目录创建仅 root 可读的 `agent.psk`（权限 `0600`），文件内填写一行自定义 PSK。agent 下次启动时读取该值，proxy 需使用同一个值。USB 转发适用脚本中的回环地址。需要局域网直连时，在 `service.sh` 中配置监听地址，并设置自定义 PSK。
-
-模块目录通常为 `/data/adb/modules/remoteAndroid`。若要在 root shell 手动启动已就绪的模块，使用实际模块目录运行 `/system/bin/sh /data/adb/modules/remoteAndroid/service.sh`。若此前已手动启动 agent，先核实正在运行的是哪个实例，再停止该实例并启动模块中的 agent。
+要设置自定义 PSK，可用 root 权限编辑模块目录的 `service.sh`，在现有 agent 启动命令中加入 `--psk REPLACE_WITH_RANDOM_PSK`。将占位符替换为随机十六进制密钥。需要限制为 USB 时，同时将 `--listen` 的值改为 `127.0.0.1:18022`。重启手机使修改生效，再给 proxy 传入相同的 `--psk`，或在其启动环境中设置 `REMOTE_ANDROID_PSK`。
 
 ## 验证和更新
 
-1. 在设备上运行 agent 的 `--self-check`，确认设备架构和 agent 信息。查看 `/data/local/tmp/remote-android-agent.log` 确认启动情况，或按手动部署时选用的路径查看日志。
-2. 用 MCP 的 `remote_probe` 验证连接，再调用 `agent_info` 核对进程路径、权限和版本。检查 UI 操作时可查看 `/data/local/tmp/remote-android-ui.log`。
-3. 从构建主机运行 `python scripts/mcp_smoke.py`，按连接方式设置 `REMOTE` 和 `REMOTE_ANDROID_PSK`。USB 转发的默认连接地址为 `127.0.0.1:18022`。验证截图前先唤醒设备。
-4. 更新模块前保留可用的安装包和设备侧配置。更新后检查 agent 版本，若需要验证开机启动，在设备重启后重新确认模块进程和 MCP 连接。通过 ADB 或其他独立通道执行需要中断 agent 的更新步骤。
+1. 调用 `remote_probe` 验证连接，再用 `agent_info` 核对版本、权限和进程路径。排障时可在设备的 root shell 运行 `/data/adb/modules/remoteAndroid/remote-android-agent --self-check` 并查看启动日志。
+2. 需要跑回归时，在仓库根目录运行 `python scripts/mcp_smoke.py`。局域网连接通过 `REMOTE` 指定目标，使用自定义密钥时设置 `REMOTE_ANDROID_PSK`。验证截图前先唤醒设备。
+3. 更新时，保留可用的旧 ZIP 和自定义启动设置，在原管理器中刷入新 Release 的 ZIP。升级包可能覆盖 `service.sh`，重启后请核对监听和认证配置，再检查 `agent_info` 的版本。
+
+## 通过 ADB 手动部署
+
+调试自建 agent 时，可在已 root、已开启 USB 调试并授权 ADB 的设备上手动部署。先确认模块中没有 agent 正在占用 `18022`。将 `REPLACE_WITH_RANDOM_PSK` 替换为生成的随机十六进制密钥，启动 proxy 时使用相同的值。[完整构建说明](../README.md#完整构建)
+
+```sh
+adb push dist/remote-android-agent-arm64 /data/local/tmp/remote-android-agent
+adb shell chmod 755 /data/local/tmp/remote-android-agent
+adb shell "su -c 'nohup /data/local/tmp/remote-android-agent --listen 127.0.0.1:18022 --psk REPLACE_WITH_RANDOM_PSK </dev/null >/data/local/tmp/remote-android-agent.log 2>&1 &'"
+adb forward tcp:18022 tcp:18022
+```
+
+Linux / proot 可用 `scripts/install-device.sh --listen 127.0.0.1:18022 --psk REPLACE_WITH_RANDOM_PSK` 推送并启动 agent，再执行 `adb forward`。如果连接了多台设备，先用 `adb devices` 查序列号，为各条手动命令在 `adb` 后加 `-s SERIAL`。手动启动的 agent 在设备重启后需重新启动。
