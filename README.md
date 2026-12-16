@@ -46,17 +46,20 @@ sidecar 不是 APK，不需要安装、不需要手动开无障碍服务，也�
 2. 打开手机上的 Magisk 或 KernelSU 管理器，在 **模块** 页面选择从本地安装，选中下载的 ZIP。安装成功后重启手机。
 3. 开机完成后，模块会以 root 启动 agent。当前发布包默认监听 `0.0.0.0:18022`，使用公开的内置 PSK。长期使用前请按部署指南配置自定义 PSK，通过 USB 连接时可将 agent 限制在手机回环地址。[部署指南](docs/deployment.md)
 
-### 2. 构建控制端 proxy
+### 2. 下载控制端 proxy
 
-在运行 MCP 客户端的 Windows、Linux 或 proot 环境中安装稳定版 Rust 和主机链接工具。Windows 使用 MSVC 工具链时需要 Visual Studio C++ Build Tools。手机端 agent 已包含在模块 ZIP 中，这一步只需构建 proxy。
+从 [GitHub Releases](https://github.com/jark006/RemoteAndroid/releases/latest) 下载与控制端系统和 CPU 架构对应的 proxy：
 
-```sh
-git clone https://github.com/jark006/RemoteAndroid.git
-cd RemoteAndroid
-cargo build --locked --release -p remote-android-proxy
-```
+| 控制端 | Release 文件 |
+| --- | --- |
+| Windows x64 | `remote-android-proxy-x64-win.exe` |
+| Windows arm64 | `remote-android-proxy-arm64-win.exe` |
+| Linux x64 | `remote-android-proxy-x64-linux` |
+| Linux arm64 | `remote-android-proxy-arm64-linux` |
+| macOS Intel | `remote-android-proxy-x64-mac` |
+| macOS Apple Silicon | `remote-android-proxy-arm64-mac` |
 
-Cargo 默认将 proxy 放在 `target/release/` 目录，Windows 文件名为 `remote-android-proxy.exe`，Linux / proot 为 `remote-android-proxy`。[完整构建说明](#完整构建)
+Linux 和 macOS 下载后为文件添加可执行权限，例如 `chmod +x ./remote-android-proxy-x64-linux`。macOS 首次启动未签名的下载文件时，请在“系统设置 → 隐私与安全性”中允许运行。手机端 agent 已包含在模块 ZIP 中，无需在控制端构建 agent。[本地构建发行文件](#完整构建)
 
 ### 3. 连接手机并配置 MCP
 
@@ -66,7 +69,7 @@ Cargo 默认将 proxy 放在 `target/release/` 目录，Windows 文件名为 `re
 adb forward tcp:18022 tcp:18022
 ```
 
-将下面的 `command` 换成 proxy 可执行文件的绝对路径。通过 USB 转发时，`--remote` 使用 `127.0.0.1:18022`。在可信局域网直连时，使用手机的 `IPv4:18022`，并按部署指南设置自定义 PSK。若 agent 使用自定义 PSK，在 `args` 中追加 `"--psk", "你的PSK"`。[连接和认证设置](docs/deployment.md#连接方式和-psk)
+将下面的 `command` 换成下载后的 proxy 可执行文件绝对路径。通过 USB 转发时，`--remote` 使用 `127.0.0.1:18022`。在可信局域网直连时，使用手机的 `IPv4:18022`，并按部署指南设置自定义 PSK。若 agent 使用自定义 PSK，在 `args` 中追加 `"--psk", "你的PSK"`。[连接和认证设置](docs/deployment.md#连接方式和-psk)
 
 **Claude Code**（`~/.claude.json`）
 
@@ -75,7 +78,7 @@ adb forward tcp:18022 tcp:18022
   "mcpServers": {
     "remote-android": {
       "type": "stdio",
-      "command": "C:/path/to/RemoteAndroid/target/release/remote-android-proxy.exe",
+      "command": "C:/tools/remote-android-proxy-x64-win.exe",
       "args": ["--remote", "127.0.0.1:18022"]
     }
   }
@@ -87,7 +90,7 @@ adb forward tcp:18022 tcp:18022
 ```toml
 [mcp_servers.remote-android]
 type = "stdio"
-command = "C:/path/to/RemoteAndroid/target/release/remote-android-proxy.exe"
+command = "C:/tools/remote-android-proxy-x64-win.exe"
 args = ["--remote", "127.0.0.1:18022"]
 ```
 
@@ -343,6 +346,17 @@ cargo build --release -p remote-android-proxy
 scripts/setup-toolchain.sh   # 首次下载 NDK sysroot、SDK jars 和 R8
 scripts/build.sh             # 构建 sidecar、arm64 agent、Linux 静态 proxy
 ```
+
+**构建 GitHub Release 的全平台 proxy**
+
+准备稳定版 Rust、`rustup`、Zig、Python 3.9+，并安装 `cargo-zigbuild`：
+
+```sh
+cargo install cargo-zigbuild
+python scripts/build-proxies.py
+```
+
+脚本交叉构建 Windows、Linux、macOS 的 x64 和 arm64 proxy，并将文件及 `manifest.json`、`SHA256SUMS` 放入 `Releases/v<版本>/`。同一版本需要重新构建时运行 `python scripts/build-proxies.py --replace`。将六个 proxy 文件、`manifest.json` 和 `SHA256SUMS` 作为 GitHub Release assets 发布。Linux / macOS 使用 `python3` 代替 `python` 时也可运行此脚本。
 
 一键构建将产物放在 `dist/`。`<arch>` 是运行 proxy 的主机架构，例如 `x86_64`。
 
