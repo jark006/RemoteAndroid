@@ -26,6 +26,15 @@ v0.1.0 发布包中的 `service.sh` 默认使用 `--listen 0.0.0.0:18022`，因�
 2. 需要跑回归时，在仓库根目录运行 `python scripts/mcp_smoke.py`。局域网连接通过 `REMOTE` 指定目标，使用自定义密钥时设置 `REMOTE_ANDROID_PSK`。验证截图前先唤醒设备。
 3. 更新时，保留可用的旧 ZIP 和自定义启动设置，在原管理器中刷入新 Release 的 ZIP。升级包可能覆盖 `service.sh`，重启后请核对监听和认证配置，再检查 `agent_info` 的版本。
 
+## 构建与发布模块
+
+1. 发布新版本时，更新 `Cargo.toml` 的 workspace 版本，通过 `cargo update --workspace` 同步 `Cargo.lock`，并递增 `module/module.prop` 的 `versionCode`。模块 ID `remoteAndroid` 用于识别已有安装。
+2. 安装构建依赖和 Python 3.11 或更新版本。Windows 运行 `.\buildAll.ps1 -Check -Module`，Linux / proot 运行 `scripts/build.sh --module`。构建流程先编译并内嵌 Java sidecar，再交叉编译 Android agent，最后使用 `module/` 下的模板生成 ZIP。[构建依赖](../README.md#完整构建)
+3. 核对 `dist/remote-android-module-v<版本>.zip` 和打包器输出的 SHA-256。归档根目录包含 `module.prop`、`service.sh`、`customize.sh`、`skip_mount`、`remote-android-agent` 以及 Magisk 安装入口 `META-INF/`。打包器从 Cargo 读取 `version`，从 Android agent 的 ELF 读取最低 API 并写入安装检查。
+4. 在测试设备上通过模块管理器刷入 ZIP，重启后用 `remote_probe` 和 `agent_info` 核实连接、版本与模块中的可执行路径。将验证过的 ZIP 上传到对应版本的 GitHub Release 的 **Assets**。
+
+只重新打包时可从仓库根目录运行 `python scripts/package_module.py --agent dist/remote-android-agent-arm64`，Linux / proot 使用 `python3`。使用与当前源码版本对应的 Android agent。
+
 ## 通过 ADB 手动部署
 
 调试自建 agent 时，可在已 root、已开启 USB 调试并授权 ADB 的设备上手动部署。先确认模块中没有 agent 正在占用 `18022`。将 `REPLACE_WITH_RANDOM_PSK` 替换为生成的随机十六进制密钥，启动 proxy 时使用相同的值。[完整构建说明](../README.md#完整构建)

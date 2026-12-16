@@ -1,0 +1,6 @@
+id=remoteAndroid
+name=RemoteAndroid Agent
+version=@VERSION@
+versionCode=1
+author=RemoteAndroid contributors
+description=Starts the RemoteAndroid arm64 agent after Android finishes booting.

@@ -42,7 +42,7 @@ sidecar 不是 APK，不需要安装、不需要手动开无障碍服务，也�
 
 ### 1. 刷入 Magisk / KernelSU 模块
 
-1. 在已 root 并安装 Magisk 或 KernelSU 的 Android 9+ arm64 手机上，从 GitHub Releases 的 **Assets** 下载模块 ZIP，例如 `remote-android-magisk-v0.1.0.zip`。[下载模块](https://github.com/jark006/RemoteAndroid/releases/latest)
+1. 在已 root 并安装 Magisk 或 KernelSU 的 Android 9+ arm64 手机上，从 GitHub Releases 的 **Assets** 下载模块 ZIP。v0.1.0 的发布包名为 `remote-android-magisk-v0.1.0.zip`。[下载模块](https://github.com/jark006/RemoteAndroid/releases/latest)
 2. 打开手机上的 Magisk 或 KernelSU 管理器，在 **模块** 页面选择从本地安装，选中下载的 ZIP。安装成功后重启手机。
 3. 开机完成后，模块会以 root 启动 agent。当前发布包默认监听 `0.0.0.0:18022`，使用公开的内置 PSK。长期使用前请按部署指南配置自定义 PSK，通过 USB 连接时可将 agent 限制在手机回环地址。[部署指南](docs/deployment.md)
 
@@ -355,6 +355,20 @@ dist/ra-ui.jar                               # 调试用，已内嵌进 agent
 
 agent 的目标为 `aarch64-linux-android`，默认最低 API 为 28（Android 9）。编译 Java sidecar 所用的 SDK Platform 可采用更高版本。
 
+### 构建模块 ZIP
+
+模块打包需要 Python 3.11 或更新版本。在仓库根目录运行对应平台的命令，构建 sidecar、Android agent 和 proxy，并生成 `dist/remote-android-module-v<版本>.zip`。
+
+```powershell
+.\buildAll.ps1 -Check -Module
+```
+
+```sh
+scripts/build.sh --module
+```
+
+已有同一版本的 Android agent 时，可直接运行 `python scripts/package_module.py`（Linux / proot 使用 `python3`）。默认读取 `dist/remote-android-agent-arm64`，可用 `--agent` 和 `--output-dir` 指定二进制与输出目录。脚本检查 Android arm64 ELF 和最低 API，并输出 ZIP 的 SHA-256。[模块发布与验证](docs/deployment.md#构建与发布模块)
+
 ### 测试
 
 ```powershell
@@ -391,6 +405,7 @@ crates/agent/         Android agent（Rust，arm64）
   src/tools/          文件、shell、进程作业（复用 RemoteOps 的成熟实现）
 crates/proxy/         MCP stdio server + 认证 client + 工具定义
 ui-helper/            Java sidecar 源码（编译成 assets/ra-ui.jar 并内嵌进 agent）
+module/               Magisk / KernelSU 模块模板
 buildAll.ps1          Windows 一键构建入口（与 RemoteOps 命名一致）
 scripts/              本机工具链发现、PowerShell / Linux 构建、部署、冒烟测试
 docs/                 部署指南与截图资源

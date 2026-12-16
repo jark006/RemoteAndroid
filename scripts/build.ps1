@@ -1,9 +1,14 @@
 [CmdletBinding()]
-param([switch]$Check)
+param([switch]$Check, [switch]$Module)
 
 . (Join-Path $PSScriptRoot 'toolchain.ps1')
 Push-Location $RepoRoot
 try {
+    if ($Module) {
+        $python = Get-Command python.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $python) { throw 'Packaging the module requires Python 3.11 or newer on PATH.' }
+        Invoke-Native $python.Source @('-c', 'import tomllib')
+    }
     & (Join-Path $PSScriptRoot 'setup-toolchain.ps1')
     & (Join-Path $PSScriptRoot 'build-ui-helper.ps1')
 
@@ -32,9 +37,13 @@ try {
     New-Item -ItemType Directory -Path $dist -Force | Out-Null
     $hostArch = ($hostTarget -split '-')[0]
     $proxy = Join-Path $dist "remote-android-proxy-windows-$hostArch.exe"
-    Copy-Item -LiteralPath (Join-Path $targetDir 'aarch64-linux-android/release/remote-android-agent') -Destination (Join-Path $dist 'remote-android-agent-arm64') -Force
+    $agent = Join-Path $dist 'remote-android-agent-arm64'
+    Copy-Item -LiteralPath (Join-Path $targetDir 'aarch64-linux-android/release/remote-android-agent') -Destination $agent -Force
     Copy-Item -LiteralPath (Join-Path $targetDir "$hostTarget/release/remote-android-proxy.exe") -Destination $proxy -Force
     Copy-Item -LiteralPath (Join-Path $RepoRoot 'assets/ra-ui.jar') -Destination (Join-Path $dist 'ra-ui.jar') -Force
+    if ($Module) {
+        Invoke-Native $python.Source @((Join-Path $PSScriptRoot 'package_module.py'), '--agent', $agent)
+    }
     Invoke-Native $proxy @('--version')
     Get-ChildItem -LiteralPath $dist -File | Select-Object Name, Length
 } finally {

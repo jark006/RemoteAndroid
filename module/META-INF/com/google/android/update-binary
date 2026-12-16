@@ -1,0 +1,19 @@
+#!/sbin/sh
+
+umask 022
+OUTFD=$2
+ZIPFILE=$3
+
+magisk_util=/data/adb/magisk/util_functions.sh
+if [ ! -r "$magisk_util" ]; then
+  echo 'Install this ZIP from the Magisk or KernelSU module manager.' >&2
+  exit 1
+fi
+
+. "$magisk_util"
+if [ "${MAGISK_VER_CODE:-0}" -lt 20400 ]; then
+  ui_print 'RemoteAndroid requires Magisk 20.4 or newer.'
+  exit 1
+fi
+
+install_module

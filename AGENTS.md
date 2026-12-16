@@ -65,7 +65,8 @@ crates/proxy/
   src/main.rs           CLI + stdio::serve
 ui-helper/
   src/com/remoteandroid/UiServer.java   Java sidecar（app_process 直接运行）
-buildAll.ps1            Windows 一键构建入口
+module/                 Magisk / KernelSU 模块模板
+buildAll.ps1            Windows 构建与模块打包入口
 scripts/                本机工具链发现、PowerShell / Linux 构建、部署与冒烟脚本
 assets/ra-ui.jar        构建产物，被 agent include_bytes! 内嵌
 toolchain.local.json    本机 SDK/NDK/JDK 路径（gitignore）
@@ -77,6 +78,7 @@ vendor/                 旧 Linux/proot 工具链（Windows 不使用；gitignor
 ```powershell
 .\buildAll.ps1                 # sidecar + Android agent + Windows proxy → dist/
 .\buildAll.ps1 -Check          # 构建 + workspace 测试/检查 + Android 交叉检查
+.\buildAll.ps1 -Check -Module  # 同时生成可刷入的模块 ZIP
 ```
 
 单独构建：
@@ -94,6 +96,7 @@ cargo build --release -p remote-android-proxy
 - PowerShell 流程复用 SDK Platform 的 `android.jar` 和 Build-Tools 的 `lib/d8.jar`，不会下载 `vendor/` 或修改系统/用户环境变量。
 - `.cargo/config.toml` 的 `check-android` alias 用于交叉检查；先运行 setup 脚本。
 - Linux/proot 构建使用 `scripts/setup-toolchain.sh` / `scripts/build.sh`；arm64 Linux 必须用 `scripts/android-clang.sh` 的宿主 clang + NDK sysroot，不能运行官方 x86_64 NDK clang。
+- Linux/proot 使用 `scripts/build.sh --module` 构建模块。两端使用 Python 3.11+ 运行 `scripts/package_module.py`，产物为 `dist/remote-android-module-v<版本>.zip`。
 - `assets/ra-ui.jar` 必须存在才能 `cargo build`（`include_bytes!`）。先跑本平台的 `build-ui-helper` 脚本。
 - 改 Java sidecar 后必须重建 jar，再重建 agent，否则内嵌的是旧 jar。
 
@@ -128,6 +131,7 @@ python3 scripts/shot.py 540 ./shot.jpg   # 保存截图后用 read_image 看
 - `cargo check --workspace`
 - Windows：`.\buildAll.ps1 -Check`；Linux/proot：`scripts/build.sh`
 - Windows 本地 MCP：`python scripts/mcp_smoke.py --local-only`
+- 模块打包改动后，生成 ZIP 并核对归档根目录、`module.prop` 版本、脚本权限和 Android arm64 二进制。
 - 以下为真机回归项：仅在手机已连接且任务涉及真机验证/部署时执行；没有连接时明确记录未测，不能把旧验证结果当作当前结果。
 - 部署/重启 agent，`python scripts/mcp_smoke.py`
 - `device_info` / `screen_info` / `screen_capture`（看图）
