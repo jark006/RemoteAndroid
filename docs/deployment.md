@@ -1,46 +1,55 @@
-# RemoteAndroid 的 Magisk / KernelSU 模块部署
+# 部署 RemoteAndroid agent
 
-2026-10-26，通过 RemoteAndroid 连接 `192.168.43.155:18022`，核实其实际部署文件和运行进程，再把完整模块复制到 `192.168.43.27`。以下为本次现场结果；IP、PID 会变化。
+## 手动部署
 
-| 项目 | 来源设备 | 目标设备 |
-| --- | --- | --- |
-| IP | `192.168.43.155` | `192.168.43.27` |
-| 手机 | Redmi K50 / 22011211C / matisse | Sony Xperia XZ2 Premium / aurora |
-| 系统 | Android 14 / SDK 34 | Android 15 / SDK 35 |
-| Root | KernelSU，`u:r:ksu:s0` | Magisk 31.1，`u:r:magisk:s0` |
-| 复制前运行位置 | 模块目录 | `/data/local/tmp/remote-android-agent` |
-| 当前运行位置 | `/data/adb/modules/remoteAndroid/remote-android-agent` | 同左 |
-| 核验 PID | 30740 | 30984（替换旧进程 25625） |
+在已开启 USB 调试的 Android 9+ arm64 设备上，可用 ADB 推送并启动 agent。通过 USB 控制时，让 agent 监听手机回环地址，然后用 `adb forward` 将控制端端口映射到设备。需要局域网直连时，使用目标设备的局域网 IPv4 地址和自定义 PSK。[README 快速开始](../README.md#2-部署-agent-到手机)
 
-## 模块结构与启动方式
+`/data/local/tmp/remote-android-agent` 是手动部署的示例路径。使用多个 ADB 设备时，在相应命令的 `adb` 后加 `-s SERIAL`，用 `adb devices` 查看序列号。
 
-模块 ID 为 `remoteAndroid`，名称为 `RemoteAndroid Agent`，版本为 `0.1.0`，versionCode 为 `1`，作者为 `JARK006`。两台设备的模块目录均为：
+## 通过 Magisk 或 KernelSU 开机启动
+
+在装有 Magisk 或 KernelSU 的设备上，可将同一个 arm64 agent 放进模块，由管理器在开机后启动。准备以下文件，脚本使用 LF 换行。
 
 ```text
-/data/adb/modules/remoteAndroid/
-  module.prop             root:root，0644
-  customize.sh            root:root，0644
-  service.sh              root:root，0755
-  skip_mount              root:root，0644，空文件
-  remote-android-agent    root:root，0755，Android arm64
+module.prop
+customize.sh
+service.sh
+skip_mount
+remote-android-agent
 ```
 
-目录权限为 `0755`，没有 `disable`、`remove` 或 `update` 标记。`skip_mount` 表示无需挂载 system 文件。目标模块文件的 SELinux 标签为 `u:object_r:system_file:s0`。
+将构建得到的 `dist/remote-android-agent-arm64` 复制到模块目录并命名为 `remote-android-agent`。创建空的 `skip_mount` 文件。下面的 `module.prop` 提供模块元数据，更新模块时按实际版本更新 `version` 和 `versionCode`。
 
-Magisk / KernelSU 执行模块的 `service.sh`，等待 `sys.boot_completed=1`（最多 300 秒），再以 root 后台启动 agent。脚本使用 `pidof remote-android-agent` 防止重复启动；没有崩溃自动重启功能。源设备上的脚本原文如下，两台完全一致：
+```properties
+id=remoteAndroid
+name=RemoteAndroid Agent
+version=0.1.0
+versionCode=1
+author=RemoteAndroid contributors
+description=Starts RemoteAndroid agent after Android boots.
+```
+
+安装器通过 `customize.sh` 设置 agent 和启动脚本的执行权限。
+
+```sh
+set_perm "$MODPATH/remote-android-agent" 0 0 0755
+set_perm "$MODPATH/service.sh" 0 0 0755
+```
+
+`service.sh` 等待 Android 开机完成，检查是否已有 agent 在运行，然后启动进程并把输出追加到日志。
 
 ```sh
 #!/system/bin/sh
 
 MODDIR=${0%/*}
-BOOT_TIMEOUT=300
+LISTEN=127.0.0.1:18022
 LOG_FILE=/data/local/tmp/remote-android-agent.log
 
 umask 077
-i=0
-while [ "$(getprop sys.boot_completed)" != "1" ]; do
-  i=$((i + 1))
-  [ "$i" -ge "$BOOT_TIMEOUT" ] && exit 1
+attempt=0
+until [ "$(getprop sys.boot_completed)" = 1 ]; do
+  [ "$attempt" -lt 300 ] || exit 1
+  attempt=$((attempt + 1))
   sleep 1
 done
 
@@ -48,77 +57,27 @@ if pidof remote-android-agent >/dev/null 2>&1; then
   exit 0
 fi
 
-cd "$MODDIR" || exit 1
-nohup "$MODDIR/remote-android-agent" --listen 0.0.0.0:18022 </dev/null >>"$LOG_FILE" 2>&1 &
+if [ -f "$MODDIR/agent.psk" ]; then
+  REMOTE_ANDROID_PSK=$(cat "$MODDIR/agent.psk") || exit 1
+  export REMOTE_ANDROID_PSK
+fi
+
+nohup "$MODDIR/remote-android-agent" --listen "$LISTEN" </dev/null >>"$LOG_FILE" 2>&1 &
 ```
 
-- agent：`0.0.0.0:18022`，v0.1.0，协议版本 1，使用内置默认 PSK，与当前 proxy 配置一致。
-- Java sidecar：由 agent 按需启动，监听 `127.0.0.1:18023`；jar 内嵌于 agent，无需安装 APK。
-- agent 日志：`/data/local/tmp/remote-android-agent.log`。
-- sidecar 日志：`/data/local/tmp/remote-android-ui.log`。
-- 手动启动：`/system/bin/sh /data/adb/modules/remoteAndroid/service.sh`（root shell）。如已有临时 agent，脚本会直接退出，必须先安排独立后台进程完成停旧、启新。
-
-## 备份与本次复制步骤
-
-本机 `dist/` 中保留了以下产物（该目录被 gitignore）：
-
-- `remoteAndroid-source-192.168.43.155-20261026.tar`：从 `.155` 实际模块目录打包、经 RemoteAndroid `download_file` 下载的完整备份。
-- `remoteAndroid/`：已有本地模块目录，已逐文件确认与源设备备份一致。
-- `remote-android-magisk-v0.1.0.zip`：已有安装包，已确认其中五个模块文件与源设备哈希一致；本次采用完整模块目录复制，未通过管理器刷入 ZIP。
-
-来源设备使用以下命令打包，再通过 MCP 下载至本机：
+在模块文件所在目录打包，再通过 Magisk 或 KernelSU 管理器安装生成的 ZIP。
 
 ```sh
-cd /data/adb/modules
-tar -cf /data/local/tmp/remoteAndroid-source-20261026.tar remoteAndroid
+python -m zipfile -c ../remote-android-module.zip module.prop customize.sh service.sh skip_mount remote-android-agent
 ```
 
-随后切换 RemoteAndroid 到 `.27:18022`，通过 `upload_file` 上传备份至 `/data/local/tmp/remoteAndroid-source-192.168.43.155-20261026.tar`（权限 `0600`）。确认目标没有同名模块或待更新模块后，在目标 root shell 执行：
+模块启用后，agent 由 `service.sh` 启动。可在设备的已安装模块目录创建仅 root 可读的 `agent.psk`（权限 `0600`），文件内填写一行自定义 PSK。agent 下次启动时读取该值，proxy 需使用同一个值。USB 转发适用脚本中的回环地址。需要局域网直连时，在 `service.sh` 中配置监听地址，并设置自定义 PSK。
 
-```sh
-set -e
-test ! -e /data/adb/modules/remoteAndroid
-test ! -e /data/adb/modules_update/remoteAndroid
-tar -xf /data/local/tmp/remoteAndroid-source-192.168.43.155-20261026.tar -C /data/adb/modules
-chown -R 0:0 /data/adb/modules/remoteAndroid
-chmod 755 /data/adb/modules/remoteAndroid \
-  /data/adb/modules/remoteAndroid/service.sh \
-  /data/adb/modules/remoteAndroid/remote-android-agent
-chmod 644 /data/adb/modules/remoteAndroid/module.prop \
-  /data/adb/modules/remoteAndroid/customize.sh \
-  /data/adb/modules/remoteAndroid/skip_mount
-/system/bin/sh -n /data/adb/modules/remoteAndroid/service.sh
-/data/adb/modules/remoteAndroid/remote-android-agent --self-check
-```
+模块目录通常为 `/data/adb/modules/remoteAndroid`。若要在 root shell 手动启动已就绪的模块，使用实际模块目录运行 `/system/bin/sh /data/adb/modules/remoteAndroid/service.sh`。若此前已手动启动 agent，先核实正在运行的是哪个实例，再停止该实例并启动模块中的 agent。
 
-切换进程使用独立的 `nohup` 后台脚本，在确认旧 PID 的 `/proc/PID/exe` 为临时 agent 后发送 TERM，等待退出，再执行模块 `service.sh`。若模块启动失败，脚本会尝试从原位置启动旧 agent。切换日志为目标设备的 `/data/local/tmp/remoteAndroid-migrate-20261026.log`，记录新 PID 为 `30984`。旧二进制仍保留在 `/data/local/tmp/remote-android-agent`，本次未触发回退。
+## 验证和更新
 
-## 文件校验
-
-源设备、目标设备及本地模块文件均已核验一致：
-
-| 文件 | SHA-256 |
-| --- | --- |
-| `remote-android-agent` | `44dd14fe98cfed994935950512aaacb2fccba3c88ba7e1e73e75e6ccc4a28c7f` |
-| `service.sh` | `0f694e6b482d9103889ef0ed08a6e62ef9096c71cccb2677eb1f35936268038d` |
-| `module.prop` | `e2f8b178a2916b9759abb4ce3fa339a1ddf489b28eecb1e3f2cab99eaef686e9` |
-| `customize.sh` | `debe5a097aa9d54973893d7bddbd6be697a98d8904a91bee4c5f7c68f47eecaf` |
-| `skip_mount` | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
-| 完整模块 tar 备份 | `8e04662330693457af654b8cb5ccf6b6364c985d854c267f9bc6ff569aba7da8` |
-
-## 目标设备验证结果
-
-- `agent_info` 确认 root、v0.1.0、模块内 executable 和新 PID `30984`。
-- `--self-check`、脚本语法、文件权限、哈希及启用状态通过；再次执行 `service.sh` 后 PID 不变。
-- `python scripts/mcp_smoke.py`（`REMOTE=192.168.43.27:18022`）验证 MCP 初始化、64 个工具、设备信息、屏幕信息、前台信息、应用列表、设置读取、UI 树、UI 查找和 logcat；截图步骤因手机熄屏返回明确错误。
-- 随后单独临时唤醒手机，`screen_capture` 成功返回 360×640 JPEG，并已查看锁屏画面；完成后执行 sleep，恢复熄屏。未解锁手机。
-- 后续 `ui_dump` 的 `source=uiautomation`，`dump_ms=16`。
-- MCP 工具当前连接目标为 `192.168.43.27:18022`；未修改本机 MCP 持久配置。
-
-本次未重启手机，因此开机自启仅完成模块和脚本核验，尚未通过重启实测。未执行完整点击、输入、滚动回归，也未重新构建 Rust / Java 源码；本次使用与源设备完全相同的产物。
-
-Windows 本机连接示例：
-
-```powershell
-.\dist\remote-android-proxy-windows-x86_64.exe --remote 192.168.43.27:18022
-```
+1. 在设备上运行 agent 的 `--self-check`，确认设备架构和 agent 信息。查看 `/data/local/tmp/remote-android-agent.log` 确认启动情况，或按手动部署时选用的路径查看日志。
+2. 用 MCP 的 `remote_probe` 验证连接，再调用 `agent_info` 核对进程路径、权限和版本。检查 UI 操作时可查看 `/data/local/tmp/remote-android-ui.log`。
+3. 从构建主机运行 `python scripts/mcp_smoke.py`，按连接方式设置 `REMOTE` 和 `REMOTE_ANDROID_PSK`。USB 转发的默认连接地址为 `127.0.0.1:18022`。验证截图前先唤醒设备。
+4. 更新模块前保留可用的安装包和设备侧配置。更新后检查 agent 版本，若需要验证开机启动，在设备重启后重新确认模块进程和 MCP 连接。通过 ADB 或其他独立通道执行需要中断 agent 的更新步骤。

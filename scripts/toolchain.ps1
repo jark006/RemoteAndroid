@@ -35,15 +35,24 @@ function Get-AndroidToolchain {
         Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json
     } else { $null }
 
-    $adb = Get-Command adb.exe -ErrorAction SilentlyContinue
-    $sdkCandidates = @(
+    $sdkRoot = @(
         $env:ANDROID_SDK_ROOT,
         $env:ANDROID_HOME,
         (Get-LocalSetting $config 'sdkRoot')
-    )
-    if ($adb) { $sdkCandidates += Split-Path (Split-Path $adb.Source -Parent) -Parent }
-    $sdkCandidates += Join-Path $env:LOCALAPPDATA 'Android/Sdk'
-    $sdkRoot = $sdkCandidates | Where-Object { $_ } | Select-Object -First 1
+    ) | Where-Object { $_ } | Select-Object -First 1
+    if (-not $sdkRoot) {
+        foreach ($adb in (Get-Command adb.exe -CommandType Application -All -ErrorAction SilentlyContinue)) {
+            $platformTools = Split-Path -Parent $adb.Source
+            $adbSdkRoot = Split-Path -Parent $platformTools
+            if ($adbSdkRoot -and (Test-Path -LiteralPath (Join-Path $adbSdkRoot 'platforms') -PathType Container)) {
+                $sdkRoot = $adbSdkRoot
+                break
+            }
+        }
+        if (-not $sdkRoot -and $env:LOCALAPPDATA) {
+            $sdkRoot = Join-Path $env:LOCALAPPDATA 'Android/Sdk'
+        }
+    }
     if (-not $sdkRoot -or -not (Test-Path -LiteralPath $sdkRoot -PathType Container)) {
         throw 'Android SDK not found. Set ANDROID_SDK_ROOT or sdkRoot in toolchain.local.json.'
     }

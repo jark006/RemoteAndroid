@@ -1,8 +1,8 @@
 {
-  "sdkRoot": "D:\\AndroidSDK",
-  "ndkVersion": "29.0.14206865",
-  "platform": "android-36",
-  "buildToolsVersion": "37.0.0",
-  "javaHome": "C:\\Program Files\\Android\\Android Studio\\jbr",
+  "sdkRoot": null,
+  "ndkVersion": null,
+  "platform": null,
+  "buildToolsVersion": null,
+  "javaHome": null,
   "minApi": 28
 }

@@ -38,112 +38,102 @@ Android 自带的 `uiautomator dump` 每次都要新起一个 Java 进程，并�
 
 sidecar 不是 APK，不需要安装、不需要手动开无障碍服务，也不需要 MediaProjection 授权；它由 root/shell 权限的 agent 通过 `app_process` 拉起。Android 9+ 均可使用。
 
-![设置界面截图](docs/screenshot-settings.jpg)
-
 ## 🚀 快速开始
 
 ### 1. 构建
 
-当前开发环境为 Windows / PowerShell，使用本机 Rust、Android SDK/NDK 和 JDK，不再下载旧 proot 环境的 `vendor/` 工具链。参考项目位于 `D:\workSpace\Github\RemoteOps`。
+克隆仓库后，在仓库根目录运行构建命令。
 
-需要：Rust 1.88+（本机为 `x86_64-pc-windows-msvc`）、Visual Studio C++ Build Tools、Android SDK（Platform、Build-Tools、NDK）、JDK（推荐 Android Studio 自带 JDK 21）。
+```sh
+git clone https://github.com/jark006/RemoteAndroid.git
+cd RemoteAndroid
+```
+
+**Windows（PowerShell 7）**
+
+安装 Rust 1.88+、Visual Studio C++ Build Tools、Android SDK Platform、Build-Tools、NDK 和 JDK（推荐 JDK 21）。部署时还需要包含 `adb` 的 Android SDK Platform-Tools。
 
 ```powershell
-cd D:\workSpace\Github\RemoteAndroid
 .\buildAll.ps1          # sidecar + Android arm64 agent + Windows proxy → dist/
 .\buildAll.ps1 -Check   # 额外执行 workspace 测试、检查和 Android 交叉检查
 ```
 
-脚本优先读取环境变量 `ANDROID_SDK_ROOT` / `ANDROID_HOME`、`ANDROID_NDK_HOME` / `ANDROID_NDK_ROOT`、`JAVA_HOME`，其次读取 `toolchain.local.json`；未指定时从 PATH 中的 adb、默认 SDK 路径及 Android Studio 自动发现工具，选择最新稳定 SDK Platform、NDK 和 Build-Tools。工具缺失时给出路径提示，不会自动重装 SDK/NDK。
+脚本会尝试从 SDK 默认安装位置、`PATH` 和 Android Studio 安装目录查找工具。可用 `ANDROID_SDK_ROOT`（或 `ANDROID_HOME`）、`ANDROID_NDK_HOME`（或 `ANDROID_NDK_ROOT`）和 `JAVA_HOME` 指定自定义安装位置。
 
-本机配置写在已忽略的 `toolchain.local.json`，格式见 [`toolchain.local.example.json`](toolchain.local.example.json)：SDK 为 `D:\AndroidSDK`，NDK 为 `29.0.14206865`，Platform 为 `android-36`，Build-Tools 为 `37.0.0`，JDK 为 `C:\Program Files\Android\Android Studio\jbr`。换机器可复制示例再调整路径。
+也可复制配置模板为仓库根目录的 `toolchain.local.json`，按需填写 `sdkRoot`、`javaHome`、`ndkVersion`、`platform` 或 `buildToolsVersion`。`null` 表示自动发现，环境变量优先于配置文件。[配置模板](toolchain.local.example.json)
 
-单独构建或使用 Cargo：
+单独构建时，可以在同一 PowerShell 会话运行以下命令。
 
 ```powershell
-.\scripts\setup-toolchain.ps1   # 检查本机依赖、配置当前进程、安装 Android Rust target
-.\scripts\build-ui-helper.ps1   # 使用本机 javac、D8 和 jar
+.\scripts\setup-toolchain.ps1   # 配置当前会话并准备 Android Rust target
+.\scripts\build-ui-helper.ps1   # 编译内嵌在 agent 中的 Java sidecar
 cargo build --release --target aarch64-linux-android -p remote-android-agent
 cargo build --release -p remote-android-proxy
 ```
 
-Linux / proot 可继续使用原有流程（以下脚本仍使用 `vendor/`）：
+**Linux / proot**
+
+准备 Rust 1.88+（含 `rustup`）、Clang、JDK（推荐 JDK 21）、`curl` 和 `unzip`。脚本会在 `vendor/` 下准备 Android 交叉编译与 Java 打包所需的组件。
 
 ```sh
-cd RemoteAndroid
-scripts/setup-toolchain.sh   # 首次：下载 NDK sysroot / SDK jars / R8（约 900 MB）
+scripts/setup-toolchain.sh   # 首次下载 NDK sysroot、SDK jars 和 R8
 scripts/build.sh             # 构建 sidecar、arm64 agent、Linux 静态 proxy
 ```
 
-生成：
+一键构建将产物放在 `dist/`。`<arch>` 是运行 proxy 的主机架构，例如 `x86_64`。
 
 ```text
-dist/remote-android-agent-arm64          # Android 9+ arm64
-dist/remote-android-proxy-windows-x86_64.exe  # Windows 本机 proxy
-dist/remote-android-proxy-linux-<arch>   # 本机静态 proxy（musl）
-dist/ra-ui.jar                           # 调试用；已内嵌进 agent
+dist/remote-android-agent-arm64              # Android 9+ arm64
+dist/remote-android-proxy-windows-<arch>.exe   # Windows proxy
+dist/remote-android-proxy-linux-<arch>        # Linux 静态 proxy（musl）
+dist/ra-ui.jar                               # 调试用，已内嵌进 agent
 ```
 
-> agent 的目标为 `aarch64-linux-android`，最低 API 28（Android 9），与编译 Java 使用的 SDK Platform 版本独立。Windows 直接使用本机 NDK 的 `clang.exe` 和 `llvm-ar.exe`；旧 arm64 Linux/proot 流程使用 `scripts/android-clang.sh` 和 NDK r27c sysroot。
+agent 的目标为 `aarch64-linux-android`，默认最低 API 为 28（Android 9）。编译 Java sidecar 所用的 SDK Platform 可采用更高版本。
 
 ### 2. 部署 agent 到手机
 
-推荐通过 Magisk / KernelSU 模块部署，实现开机完成后以 root 启动。当前 `192.168.43.155`（KernelSU）与 `192.168.43.27`（Magisk）均使用 `/data/adb/modules/remoteAndroid`；模块文件、复制步骤及验证结果见 [部署记录](docs/deployment.md)。以下为手动部署方式。
-
-任意方式把 `dist/remote-android-agent-arm64` 放到手机的 `/data/local/tmp/remote-android-agent`，然后以 root 启动：
+以下示例适用于已 root、已开启 USB 调试并授权 ADB 的 Android 9+ arm64 设备。将 `REPLACE_WITH_RANDOM_PSK` 替换为你生成的随机十六进制密钥，后面的 MCP 配置使用同一个值。
 
 ```sh
 adb push dist/remote-android-agent-arm64 /data/local/tmp/remote-android-agent
 adb shell chmod 755 /data/local/tmp/remote-android-agent
-adb shell su -c 'nohup /data/local/tmp/remote-android-agent --listen 0.0.0.0:18022 >/data/local/tmp/remote-android-agent.log 2>&1 &'
+adb shell "su -c 'nohup /data/local/tmp/remote-android-agent --listen 127.0.0.1:18022 --psk REPLACE_WITH_RANDOM_PSK </dev/null >/data/local/tmp/remote-android-agent.log 2>&1 &'"
+adb forward tcp:18022 tcp:18022
 ```
 
-也可以使用 `scripts/install-device.sh`（需要 adb），或者如果你已经用 RemoteOps 连接了手机，直接用它的 `upload_file` + `sh_exec` 工具传输和启动。
+Linux / proot 也可用 `scripts/install-device.sh --listen 127.0.0.1:18022 --psk REPLACE_WITH_RANDOM_PSK` 部署 agent，再执行 `adb forward`。若需开机启动，可在 Magisk 或 KernelSU 中安装自建模块。[部署指南](docs/deployment.md)
 
-检查：
-
-```sh
-adb shell '/data/local/tmp/remote-android-agent --self-check'
-adb shell 'netstat -ltnp | grep 18022'
-```
-
-建议加上自己的 PSK（agent 和 proxy 必须一致）：
-
-```sh
-/data/local/tmp/remote-android-agent --listen 0.0.0.0:18022 --psk 'my-long-secret'
-# 或环境变量 REMOTE_ANDROID_PSK
-```
-
-> 默认监听 `0.0.0.0:18022`，默认 PSK 是公开的。**在不可信网络上必须改 PSK**；更安全的是只监听局域网/回环，并用防火墙限制来源。
+通过可信局域网直连时，将 agent 的 `--listen` 改为手机的局域网 IPv4 地址加 `:18022`，proxy 的 `--remote` 使用同一地址。两端继续使用相同的自定义 PSK。
 
 ### 3. 配置 MCP
 
-Claude Code (`~/.claude.json`)：
+将 `command` 替换为对应平台的 proxy 可执行文件的绝对路径。下方的 `127.0.0.1:18022` 对应 USB 转发，`--psk` 使用启动 agent 时设置的值。
+
+**Claude Code**（`~/.claude.json`）
 
 ```json
 {
   "mcpServers": {
     "remote-android": {
       "type": "stdio",
-      "command": "D:/workSpace/Github/RemoteAndroid/dist/remote-android-proxy-windows-x86_64.exe",
-      "args": ["--remote", "192.168.1.23:18022", "--psk", "my-long-secret"]
+      "command": "C:/path/to/RemoteAndroid/dist/remote-android-proxy-windows-x86_64.exe",
+      "args": ["--remote", "127.0.0.1:18022", "--psk", "REPLACE_WITH_RANDOM_PSK"]
     }
   }
 }
 ```
 
-Codex (`~/.codex/config.toml`)：
+**Codex**（`~/.codex/config.toml`）
 
 ```toml
 [mcp_servers.remote-android]
 type = "stdio"
-command = "D:/workSpace/Github/RemoteAndroid/dist/remote-android-proxy-windows-x86_64.exe"
-args = ["--remote", "192.168.1.23:18022", "--psk", "my-long-secret"]
+command = "C:/path/to/RemoteAndroid/dist/remote-android-proxy-windows-x86_64.exe"
+args = ["--remote", "127.0.0.1:18022", "--psk", "REPLACE_WITH_RANDOM_PSK"]
 ```
 
-DeepSeek Harness / 其他 MCP 客户端同理：把 proxy 当作 stdio MCP server 启动即可。
-
-Linux/proot 请将 `command` 改为对应的 `dist/remote-android-proxy-linux-<arch>` 路径。Windows 通过 USB 访问手机时可先运行 `adb forward tcp:18022 tcp:18022`，然后把 `--remote` 设置为 `127.0.0.1:18022`。
+Linux / proot 使用 `dist/remote-android-proxy-linux-<arch>` 对应的绝对路径。DeepSeek Harness 和其他 MCP 客户端也可将 proxy 配置为 stdio MCP server。配置后可调用 `remote_probe` 测试连接。
 
 ### 4. 开始操控
 
@@ -347,7 +337,7 @@ remote-android-proxy [--remote IPv4:PORT] [--timeout-ms 310000]
 | 中文输入失败 | 检查 sidecar 日志；确认没有其他自动化工具占用无障碍 |
 | 截图全黑 | 目标窗口设置了 `FLAG_SECURE`（银行/隐私页面），属系统限制 |
 | `ui_click` 点不到 | 先用 `ui_dump` 看 bounds/center；Compose/WebView 可用坐标点击 |
-| 设备重启后连不上 | 模块部署时检查模块是否启用及 agent 日志；手动部署需自行配置开机启动，见 [部署记录](docs/deployment.md) |
+| 设备重启后连不上 | 检查模块是否启用及 agent 日志，或重新手动启动 agent。使用 USB 转发时确认 `adb forward --list` 中存在映射 |
 
 查看 sidecar 进程和日志：
 
@@ -367,21 +357,22 @@ cargo check --workspace
 .\scripts\setup-toolchain.ps1
 cargo check-android             # Android arm64 agent 交叉检查
 
-# 无需手机，验证 Windows proxy 的 MCP 初始化、工具列表和本地状态
+# 无需手机，验证 proxy 的 MCP 初始化、工具列表和本地状态
 python scripts/mcp_smoke.py --local-only
 
-# 真机验证（agent 需已连接，可先通过 adb forward 映射端口）
+# 真机验证（USB 转发或局域网连接）
+$env:REMOTE_ANDROID_PSK = 'REPLACE_WITH_RANDOM_PSK'
 python scripts/mcp_smoke.py
 python scripts/ra.py device_info
-python scripts/shot.py 540 "$env:TEMP/shot.jpg"
+python scripts/shot.py 540 ./shot.jpg
 ```
 
-Python 脚本按本机系统自动定位 `dist/` 或 Cargo 产物，支持在其他工作目录运行；`PROXY`、`REMOTE` 环境变量仍可覆盖。Windows host 测试覆盖公共逻辑，Android 系统操作需在真机验证。
+Python 脚本会按主机平台查找 `dist/` 或 Cargo 构建产物。可设 `PROXY` 指定可执行文件，或设 `REMOTE` 指定手机的 `IPv4:端口`，默认使用 `127.0.0.1:18022`。Linux / proot 可用 `python3` 执行这些脚本，并在运行真机验证前用 `export` 设置所需环境变量。
 
 开发新工具的顺序：
 
 1. agent `crates/agent/src/lib.rs` 增加 operation 与参数结构；Android 能力放 `crates/agent/src/android/`。
-2. proxy `crates/proxy/src/mcp.rs` 增加 `tool_names()`、`tool_definitions()`，多数工具直接透传给 agent。
+2. 在 `crates/proxy/src/mcp/` 同步更新工具注册、输入 schema、参数预检和调用分发。
 3. 如果涉及 UI 变化，记得 `ui::invalidate_cache()`。
 4. Windows 运行 `.\buildAll.ps1 -Check`（Linux/proot 使用 `scripts/build.sh`），上传 agent，重启，跑 `scripts/mcp_smoke.py` / 真机验证。
 5. 更新 README 工具表。
@@ -397,9 +388,9 @@ crates/proxy/         MCP stdio server + 认证 client + 工具定义
 ui-helper/            Java sidecar 源码（编译成 assets/ra-ui.jar 并内嵌进 agent）
 buildAll.ps1          Windows 一键构建入口（与 RemoteOps 命名一致）
 scripts/              本机工具链发现、PowerShell / Linux 构建、部署、冒烟测试
-docs/                 截图
-toolchain.local.json  本机 SDK/NDK/JDK 配置（不入库；参考 .example.json）
-vendor/               旧 Linux/proot 工具链（Windows 不使用；不入库）
+docs/                 部署指南与截图资源
+toolchain.local.json  SDK/NDK/JDK 路径与版本配置（不入库）
+vendor/               Linux/proot 构建依赖（不入库）
 ```
 
 ## 🚧 已知限制 / 后续方向

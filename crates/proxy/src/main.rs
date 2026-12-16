@@ -39,10 +39,11 @@ fn main() {
         println!(
             "usage: remote-android-proxy [--remote IPv4:PORT] [--timeout-ms 310000] [--max-transfer-bytes 4294967296] [--response-mode compact|full] [--psk SECRET]\n\
              \n\
-             MCP stdio server. Configure it in the MCP client, e.g.:\n\
-             {{\"mcpServers\":{{\"remote-android\":{{\"command\":\"remote-android-proxy\",\"args\":[\"--remote\",\"192.168.1.23:18022\"]}}}}}}\n\
+             MCP stdio server. Example for a local ADB forward:\n\
+             {{\"mcpServers\":{{\"remote-android\":{{\"command\":\"remote-android-proxy\",\"args\":[\"--remote\",\"{remote}\"]}}}}}}\n\
              \n\
-             Responses default to compact; every tool also accepts response_mode=full per call."
+             Responses default to compact; every tool also accepts response_mode=full per call.",
+            remote = default_remote()
         );
         return;
     }
@@ -176,8 +177,8 @@ mod tests {
     #[test]
     fn parse_remote_accepts_ipv4() {
         assert_eq!(
-            parse_remote("192.168.1.5:18022").unwrap(),
-            SocketAddrV4::new(Ipv4Addr::new(192, 168, 1, 5), 18022)
+            parse_remote("192.0.2.5:18022").unwrap(),
+            SocketAddrV4::new(Ipv4Addr::new(192, 0, 2, 5), 18022)
         );
         assert!(parse_remote("example.com:18022").is_err());
     }

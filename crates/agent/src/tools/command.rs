@@ -13,7 +13,48 @@ pub const MAX_TIMEOUT_MS: u64 = 300_000;
 pub const OUTPUT_LIMIT: usize = 256 * 1024;
 
 #[cfg(windows)]
-const GIT_BASH_PATH: &str = r"C:\Program Files\Git\bin\bash.exe";
+fn find_git_bash() -> AgentResult<std::path::PathBuf> {
+    use std::env;
+    use std::path::PathBuf;
+
+    if let Some(path) = env::var_os("REMOTE_ANDROID_GIT_BASH").filter(|path| !path.is_empty()) {
+        let path = PathBuf::from(path);
+        if path.is_absolute() && path.is_file() {
+            return Ok(path);
+        }
+        return Err(AgentError::unsupported(
+            "REMOTE_ANDROID_GIT_BASH must be an absolute path to an existing Git Bash executable",
+        ));
+    }
+
+    let search_path = env::var_os("PATH").unwrap_or_default();
+    // Git for Windows adds cmd/ or mingw*/bin/ to PATH. Locate its Bash beside
+    // that installation so the Windows WSL launcher is never picked as Bash.
+    let path_candidates = env::split_paths(&search_path)
+        .filter(|directory| directory.is_absolute() && directory.join("git.exe").is_file())
+        .flat_map(|directory| {
+            [
+                directory.join("../bin/bash.exe"),
+                directory.join("../../bin/bash.exe"),
+            ]
+        });
+    let standard_candidates = ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"]
+        .into_iter()
+        .filter_map(env::var_os)
+        .map(|directory| PathBuf::from(directory).join("Git/bin/bash.exe"));
+    let user_candidate = env::var_os("LOCALAPPDATA")
+        .map(|directory| PathBuf::from(directory).join("Programs/Git/bin/bash.exe"));
+
+    path_candidates
+        .chain(standard_candidates)
+        .chain(user_candidate)
+        .find(|path| path.is_absolute() && path.is_file())
+        .ok_or_else(|| {
+            AgentError::unsupported(
+                "sh_exec on Windows requires Git Bash; install Git for Windows or set REMOTE_ANDROID_GIT_BASH",
+            )
+        })
+}
 
 #[cfg(unix)]
 pub fn sh_exec(command: &str, timeout_ms: u64) -> AgentResult<Value> {
@@ -27,22 +68,7 @@ pub fn sh_exec(command: &str, timeout_ms: u64) -> AgentResult<Value> {
 
 #[cfg(windows)]
 pub fn sh_exec(command: &str, timeout_ms: u64) -> AgentResult<Value> {
-    match std::fs::metadata(GIT_BASH_PATH) {
-        Ok(metadata) if metadata.is_file() => {}
-        Ok(_) => {
-            return Err(AgentError::unsupported(format!(
-                "sh_exec requires Git Bash at {GIT_BASH_PATH}"
-            )));
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Err(AgentError::unsupported(format!(
-                "sh_exec requires Git Bash at {GIT_BASH_PATH}"
-            )));
-        }
-        Err(error) => return Err(AgentError::io("inspect Git Bash", error)),
-    }
-
-    let mut process = Command::new(GIT_BASH_PATH);
+    let mut process = Command::new(find_git_bash()?);
     process
         .args(["--noprofile", "--norc", "-c"])
         .arg(command)
@@ -302,7 +328,7 @@ mod tests {
         use std::thread;
         use std::time::{Duration, Instant};
 
-        use super::super::{GIT_BASH_PATH, exec, sh_exec};
+        use super::super::{exec, find_git_bash, sh_exec};
 
         const HELPER_ROLE: &str = "REMOTE_OPS_COMMAND_TEST_ROLE";
         const HELPER_PID_FILE: &str = "REMOTE_OPS_COMMAND_TEST_PID_FILE";
@@ -328,10 +354,10 @@ mod tests {
 
         #[test]
         fn git_bash_executes_shell_command_when_installed() {
-            if !std::path::Path::new(GIT_BASH_PATH).is_file() {
+            if find_git_bash().is_err() {
                 let error = sh_exec("exit 0", 10_000).unwrap_err();
                 assert_eq!(error.kind, "unsupported");
-                assert!(error.message.contains(GIT_BASH_PATH));
+                assert!(error.message.contains("REMOTE_ANDROID_GIT_BASH"));
                 return;
             }
 
